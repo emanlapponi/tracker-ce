@@ -10,7 +10,7 @@ All `.psyn` binaries target **ARMv7E-M (`Cortex-M7`), Thumb-2, VFPv5 hard-float*
 
 ```text
 synth-plugin-sdk/
-├── Makefile                    # Builds reference CHIP.psyn using arm-none-eabi-g++
+├── Makefile                    # Builds CHIP, SIDECHAIN and GLUE .psyn using arm-none-eabi-g++
 ├── include/psyn/
 │   ├── psyn_plugin.h           # Pure C plugin ABI (PsynHeader, PsynHostApi, PsynPluginApi)
 │   └── psyn_cpp_bridge.h       # C++20 bridge (PSYN_REGISTER_CPP_VOICE) for PolySynth/sdk/
@@ -18,7 +18,10 @@ synth-plugin-sdk/
 │   ├── psyn_builder.py         # Relocatable ELF -> .psyn binary packager
 │   └── psyn.ld                 # Linker script linked at 0x00000000 with --emit-relocs
 ├── engines/
-│   └── chip.cpp                # Reference C++20 engine (CHIP / ChiptuneSynthVoice)
+│   ├── bus_common.h            # Shared base for bus insert engines (mixer params, Mixer/FX sections)
+│   ├── chip.cpp                # Reference C++20 engine (CHIP / ChiptuneSynthVoice)
+│   ├── glue.cpp                # Bus glue compressor (GLUE, Airwindows ButterComp2 port)
+│   └── sidechain.cpp           # Bus sidechain ducking (SIDECHAIN, envelope follower)
 └── examples/
     └── simple_sine.c           # Reference pure C engine (PSYN_PLUGIN_ENTRY example)
 ```
@@ -74,6 +77,7 @@ python3 tools/psyn_builder.py \
 * Pass `--supports-idle-sleep 1` (`PSYN_FLAG_SUPPORTS_IDLE_SLEEP = 0x0002`) when your voice accurately reports `isActive() == false` once silent; this enables zero-CPU idle sleep and adds the per-patch `Voice Sleep` (`On` / `Off`, default `On`) switch to the `Voice` layout.
 * Pass `--has-voice-tick-idle 1` (`PSYN_FLAG_HAS_VOICE_TICK_IDLE = 0x0004`) if your voice also implements `InstrumentVoice::tickIdle()` / `voice_tick_idle()` to advance free-running oscillator/LFO/modulation state lightly while `Voice Sleep` is `Off` and `!isActive()`.
 * Pass `--has-randomize-patch 1` (`PSYN_FLAG_HAS_RANDOMIZE_PATCH = 0x0008`) if your engine implements `VoiceClass::randomizePatch(Patch&, uint32_t)` / `randomize_patch(void* host_patch, uint32_t seed)` to support one-click patch randomization.
+* Pass `--audio-input 1` (`PSYN_FLAG_AUDIO_INPUT = 0x0010`) for a bus insert engine that consumes host audio via `voice_render_audio_in` / the `inputBuffer` argument of `renderVoiceAudio`. Build on [`engines/bus_common.h`](engines/bus_common.h) and set `maxVoices = 1`; do **not** combine with `--supports-idle-sleep` (a sleeping bus could not wake on incoming audio). See [`docs/custom_synth_sdk.md`](../docs/custom_synth_sdk.md) "Audio Input & Routing".
 
 ---
 

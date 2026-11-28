@@ -38,7 +38,11 @@ LDFLAGS       := -nostartfiles --specs=nano.specs \
                  -Wl,--wrap=malloc -Wl,--wrap=free -Wl,--wrap=calloc \
                  -Wl,--wrap=_malloc_r -Wl,--wrap=_free_r -Wl,--wrap=_calloc_r
 
-all: $(BUILD_DIR)/CHIP.psyn
+all: $(BUILD_DIR)/CHIP.psyn $(BUILD_DIR)/SIDECHAIN.psyn $(BUILD_DIR)/GLUE.psyn $(BUILD_DIR)/LICENSE-AIRWINDOWS.txt
+
+$(BUILD_DIR)/LICENSE-AIRWINDOWS.txt: $(SDK_DIR)/LICENSE-AIRWINDOWS.txt
+	@mkdir -p $(BUILD_DIR)
+	cp $< $@
 
 $(BUILD_DIR)/CHIP.elf: $(SDK_DIR)/engines/chip.cpp $(SDK_DIR)/include/psyn/psyn_plugin.h $(SDK_DIR)/include/psyn/psyn_cpp_bridge.h $(SDK_DIR)/tools/psyn.ld
 	@mkdir -p $(BUILD_DIR)
@@ -66,6 +70,37 @@ $(BUILD_DIR)/CHIP.psyn: $(BUILD_DIR)/CHIP.elf $(SDK_DIR)/tools/psyn_builder.py
 		--supports-idle-sleep $(SUPPORTS_IDLE_SLEEP) \
 		--has-voice-tick-idle $(HAS_VOICE_TICK_IDLE) \
 		--has-randomize-patch $(HAS_RANDOMIZE_PATCH)
+
+# Bus insert effect engines (engines/<file>.cpp on top of engines/bus_common.h).
+# $(call BUS_ENGINE,CODE,file,Display name)
+BUS_DEPS := $(SDK_DIR)/engines/bus_common.h $(SDK_DIR)/include/psyn/psyn_plugin.h $(SDK_DIR)/include/psyn/psyn_cpp_bridge.h $(SDK_DIR)/tools/psyn.ld
+
+define BUS_ENGINE
+$$(BUILD_DIR)/$(1).elf: $$(SDK_DIR)/engines/$(2).cpp $$(BUS_DEPS)
+	@mkdir -p $$(BUILD_DIR)
+	$$(CXX) $$(CXXFLAGS) $$< $$(LDFLAGS) -o $$@
+
+$$(BUILD_DIR)/$(1).psyn: $$(BUILD_DIR)/$(1).elf $$(SDK_DIR)/tools/psyn_builder.py
+	$$(PYTHON) $$(SDK_DIR)/tools/psyn_builder.py \
+		--elf $$< \
+		--out $$@ \
+		--code-name "$(1)" \
+		--display-name "$(3)" \
+		--patch-folder "$(1)" \
+		--type-id-wave 0 \
+		--type-id-play-tracker 0 \
+		--default-voices 1 \
+		--max-voices 1 \
+		--output-channels 2 \
+		--renders-aux 0 \
+		--has-sample-slots 0 \
+		--audio-input 1
+endef
+
+$(eval $(call BUS_ENGINE,SIDECHAIN,sidechain,Bus Sidechain))
+$(eval $(call BUS_ENGINE,GLUE,glue,Bus Glue))
+
+$(BUILD_DIR)/GLUE.psyn: | $(BUILD_DIR)/LICENSE-AIRWINDOWS.txt
 
 clean:
 	rm -rf $(BUILD_DIR)
