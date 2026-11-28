@@ -22,8 +22,10 @@ class PolySynth : public AudioStream
     void init(Synth* trackerSynth, const PanningAmplifiers* panningAmplifiers);
     void setGain(int idx, float gainDB);
     virtual void update(void) override;
-    // Bits 0..7: sample tracks, 8..10: synth parts (Param::inputSource numbering)
-    uint16_t getRoutedSources() const { return routedSources; }
+    // Bits 0..7: sample tracks, 8..10: synth parts (Param::inputSource numbering).
+    // Recomputed from live params on purpose: audioEngine::update() calls this before
+    // update_all() so the direct-mix mute lands in the same block as the bus sum.
+    uint16_t computeRoutedSources() const;
 
     static constexpr int kSend1Offset = 2 * kSynthParts;
     static constexpr int kSend2Offset = 3 * kSynthParts;
@@ -40,6 +42,5 @@ class PolySynth : public AudioStream
     bool isBlocked = true;
     float gainDB[kSynthParts] = {};
     uint8_t overloadCooldownBlocks = 0;
-    uint16_t routedSources = 0;
     audio_block_t* inputQueue[2 * kTrackInputs];
 };

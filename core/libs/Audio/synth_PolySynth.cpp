@@ -147,11 +147,9 @@ AUDIO_CORE_RAM void PolySynth::renderParts(audio_block_t* const* trackBlocks)
     __NOINIT(EXTERNAL_RAM) static std::array<BusSidechain, kSynthParts> tempBufSidechain;
 
     std::array<BusRoute, kSynthParts> routes;
-    uint16_t sources = 0;
     for (int partIdx = 0; partIdx < kSynthParts; partIdx++)
     {
         routes[partIdx] = getBusRoute(partIdx);
-        sources |= routes[partIdx].sources[kBusInput];
         if (routes[partIdx].isBus)
         {
             tempBufBus[partIdx][0].fill(0.0f);
@@ -159,7 +157,6 @@ AUDIO_CORE_RAM void PolySynth::renderParts(audio_block_t* const* trackBlocks)
             tempBufSidechain[partIdx].fill(0.0f);
         }
     }
-    routedSources = sources;
 
     for (int partIdx = 0; partIdx < kSynthParts; partIdx++)
     {
@@ -481,6 +478,16 @@ PolySynth::BusRoute PolySynth::getBusRoute(int partIdx) const
                              part.patch->getParamFinalValue(paramId).value_or(0.0f) > 0.5f);
     }
     return route;
+}
+
+uint16_t PolySynth::computeRoutedSources() const
+{
+    uint16_t sources = 0;
+    for (int partIdx = 0; partIdx < kSynthParts; partIdx++)
+    {
+        sources |= getBusRoute(partIdx).sources[kBusInput];
+    }
+    return sources;
 }
 
 void PolySynth::init(Synth* trackerSynth, const PanningAmplifiers* panningAmplifiers)

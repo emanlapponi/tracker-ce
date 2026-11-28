@@ -239,7 +239,7 @@ class audioEngine
 
 #ifdef FEATURE_SYNTH
     SynthVoice synthVoice;
-    uint16_t routedSources = 0; // see PolySynth::getRoutedSources()
+    uint16_t routedSources = 0; // last mask applied by updateRoutedTracks()
     std::optional<float> synthParams[kSynthParts][SynthParam::kSynthParamsCount]
                                     [SynthValuesSource::kSynthValuesSourceCount] = {};
     std::bitset<SynthParam::kSynthParamsCount>

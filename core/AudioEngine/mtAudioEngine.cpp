@@ -305,7 +305,6 @@ AUDIO_CORE_RAM void audioEngine::update()
 
 #ifdef FEATURE_SYNTH
         updateSynthParams();
-        updateRoutedTracks();
 #endif
 
         for (int i = 0; i < 8; i++)
@@ -313,6 +312,13 @@ AUDIO_CORE_RAM void audioEngine::update()
             instrumentPlayer[i].update();
         }
     }
+
+#ifdef FEATURE_SYNTH
+    // After updateSynthParams() so macro/CC routing flips reach the mute in the
+    // same block, and outside the recorder gate: renderParts reads routing
+    // params live while recording too, so the direct-mix mute must keep up.
+    updateRoutedTracks();
+#endif
 }
 
 void audioEngine::updateSdStream()
@@ -1283,7 +1289,9 @@ AUDIO_CORE_RAM void audioEngine::updateDirectGain(uint8_t routedBit, uint8_t mix
 
 AUDIO_CORE_RAM void audioEngine::updateRoutedTracks()
 {
-    const uint16_t routed = synthVoice.getPolySynth()->getRoutedSources();
+    // Fresh mask (not the one published by the previous render) so the mute
+    // changes in the same block in which renderParts starts/stops summing.
+    const uint16_t routed = synthVoice.getPolySynth()->computeRoutedSources();
     const uint16_t changed = routed ^ routedSources;
     routedSources = routed;
 
