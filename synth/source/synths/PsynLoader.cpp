@@ -596,10 +596,16 @@ void hostMetaSetParam(void* metaBuilder, int paramId, const PsynParamDesc* desc)
     p.midiCC = (desc->midi_cc != 0xFFu) ? tiny::optional<uint8_t, 0xff>(desc->midi_cc)
                                         : std::nullopt;
     p.invalidatesOtherMetadata = (desc->invalidates_metadata != 0);
-    p.inputSource = static_cast<int>(desc->input_source) - 1;
-    p.inputSidechain = (desc->input_sidechain != 0);
+    // input_source reuses bytes that were padding in plugins built before
+    // PSYN_FLAG_AUDIO_INPUT existed, and legacy binaries are not guaranteed to
+    // zero them: routing is only honored for plugins that declare the flag.
+    const int pluginIdx = ctx->pluginIdx;
+    const bool isAudioInputPlugin =
+      pluginIdx >= 0 && pluginIdx < static_cast<int>(s_pluginCount) &&
+      (s_plugins[pluginIdx].header.flags & PSYN_FLAG_AUDIO_INPUT) != 0;
+    p.inputSource = isAudioInputPlugin ? static_cast<int>(desc->input_source) - 1 : -1;
+    p.inputSidechain = isAudioInputPlugin && (desc->input_sidechain != 0);
 
-    int pluginIdx = ctx->pluginIdx;
     p.valueFormatter = [pluginIdx, paramId](const Patch& patch,
                                             Patch::paramvalue_t value) -> std::string
     {
