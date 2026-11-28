@@ -64,30 +64,36 @@
 	* Added an opt-in USB CDC serial console (`ENABLE_DEV_CONSOLE` when a `/.develop` file is present on the SD card) with host automation commands (`ping`, `storage on|off`, `flash <name>`, `reboot`, `help`) and a ring-buffered `ENABLE_LOG` build flag that preserves release optimization levels.
 	* With `ENABLE_DEV_CONSOLE`, CPU faults report `@fault pc=... lr=...` and a rough call chain over the serial console instead of freezing silently. See [`docs/developer_guide.md`](docs/developer_guide.md).
 
-12. **Pattern View Note Display Option (All 3 Devices)**
+12. **Bus Insert Effect Engines & Synth SDK Audio Input (Tracker+ & Tracker Mini)**
+	* Added **bus insert effect engines**: synth-slot engines that take over selected sample tracks and lower-numbered synth parts (chosen with on/off params in their `Mixer` section) instead of mixing them directly. Pick the engine for the effect you want.
+	* **`SIDECHAIN`** (`/System/Synths/SIDECHAIN.psyn`) ducks the bus from an envelope follower with `Intensity`, `Attack`, `Release` and `Curve` (zero latency). A separate `Sidechain` section picks the driving tracks or synths (summed to mono) while they stay in the normal mix, so a kick can duck a pad.
+	* **`GLUE`** (`/System/Synths/GLUE.psyn`) is a glue compressor for the bus with `Compress`, `Output` and `Dry/Wet` (a float port of Airwindows ButterComp2).
+	* **Plugin Audio Input**: `.psyn` engines packaged with `--audio-input 1` now receive host audio through `voice_render_audio_in`, and choose their own routed sources from patch params. Existing plugins are unaffected. See [`docs/custom_synth_sdk.md`](docs/custom_synth_sdk.md).
+
+13. **Pattern View Note Display Option (All 3 Devices)**
 	* Added **`Config → General → Note display`** to choose how notes are displayed in Pattern View: **`Original`** (`C4`, `C#4`, default) or **`Traditional`** (`C-4`, `C#4`).
 
-13. **Customizable Random Name Wordlists (All 3 Devices)**
+14. **Customizable Random Name Wordlists (All 3 Devices)**
 	* Moved the random name generator wordlists to `/System/Text/autoname_adjectives.txt` and `/System/Text/autoname_nouns.txt` on the microSD card (one word per line, with a built-in fallback list when the files are absent. Initial files provided in [`sd-card/System/Text/`](sd-card/System/Text/)), freeing some Flash space on Original Tracker and letting users customize their own wordlists.
 
-14. **Project Settings — Max Tracks (`4` / `8` / `12` / `16`) (All 3 Devices)**
+15. **Project Settings — Max Tracks (`4` / `8` / `12` / `16`) (All 3 Devices)**
 	* Added **`Config → Project Settings → Max tracks`** (`4`, `8`, `12`, or `16`, default `16`) stored per-project, enabling a retro 8-track (or focused 4/12-track) workflow across Pattern Editor, Song Editor (with wider columns), Performance Mode, Track Mixer & Limiter Sidechain, Audio Stem Export, and `.it` Export while non-destructively preserving and silencing hidden tracks internally.
 
-15. **Pattern Switching via Incoming MIDI Program Change (All 3 Devices)**
+16. **Pattern Switching via Incoming MIDI Program Change (All 3 Devices)**
 	* Added **`Config → MIDI → Program Change in`** (Off, USB, MIDI In jack, or both) and **`Config → MIDI → Program Change in ch.`** (`All` or channels `1–16`). Incoming MIDI Program Change messages (`0–127`) queue **Pattern `1–128`** for the next pattern boundary during playback, or switch immediately when stopped.
 
-16. **Standalone `.pti` Instrument Saving (All 3 Devices)**
+17. **Standalone `.pti` Instrument Saving (All 3 Devices)**
 	* Added a **`Save .pti`** button on the **Instrument Effects** screen (2nd page of Instrument Parameters), allowing you to export the active sample instrument with all the settings as a standalone `.pti` file anywhere on the SD card (defaulting to `/Instruments` via the unified file browser).
 
-17. **One-Click Synth Patch Randomizer (Tracker+ & Tracker Mini)**
+18. **One-Click Synth Patch Randomizer (Tracker+ & Tracker Mini)**
 	* **Instant `Shift + Init Patch` Randomization**: Holding **`[Shift]`** inside the **Synth Patch Editor** swaps Button 2 from **`Init / Patch`** to **`Randomize / Patch`**.
 	* **Engine-Owned Randomizer Hook**: Extended the Synth Engine SDK so all randomization logic can live inside the individual synth engine. Implemented curated patch randomizers across all bundled factory synths. See [`docs/custom_synth_sdk.md`](docs/custom_synth_sdk.md).
 
-18. **Offloading large texts to SD-Card & Secondary Font Offload (All 3 Devices)**
+19. **Offloading large texts to SD-Card & Secondary Font Offload (All 3 Devices)**
 	* Moved Config menu descriptions, Step FX help descriptions, and `Config → Info` text out of firmware Flash into human-readable files at `/System/Text/config_hints.txt`, `/System/Text/fx_hints.txt`, and `/System/info.txt` (rendered directly inline when highlighting `Info` in `Config`). Initial files provided in [`sd-card/System/`](sd-card/System/).
 	* Moved the secondary `"New"` (`Liberation Sans`) UI font out of firmware Flash into [`sd-card/System/Fonts/New.ptfont`](sd-card/System/Fonts/New.ptfont), keeping `"Original"` built-in as the fallback. Together, these offloads reclaim `~46.5–47.2 KB` of Flash across all 3 devices (bringing Original Tracker free Flash to `~143.8 KB`).
 
-19. **Dual-Pane File Manager & Built-In Image/Text Viewer (All 3 Devices)**
+20. **Dual-Pane File Manager & Built-In Image/Text Viewer (All 3 Devices)**
 	* Added a dedicated **2-pane File Manager** accessible from **`File → File Manager`** with independent left/right directory panes,
 	* Non-blocking folder copy, fast same-volume move, and recursive delete with progress bar, mid-operation **Cancel**, and collision prompts (**Overwrite / Skip / Rename / All: ON-OFF**).
 	* **Metadata-Aware Project & `.pti` Renaming**: Renaming, moving, or duplicating a Polyend Tracker project folder automatically updates the embedded project name/path and renaming a `.pti` instrument updates its embedded instrument name.

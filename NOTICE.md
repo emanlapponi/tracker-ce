@@ -57,3 +57,9 @@ Polyend Tracker Community Edition (CE) incorporates or links against the followi
 * **Location**: `synth/prebuilt/`
 * **License**: Polyend Precompiled Factory Synthesizer Plugins License (`synth/prebuilt/LICENSE-PROPRIETARY.txt`)
 * **Copyright**: Copyright (c) 2023-2026 Polyend Sp. z o.o. All rights reserved.
+
+## 10. Airwindows DSP
+* **Location**: `synth-plugin-sdk/engines/glue.cpp` (adapted from ButterComp2).
+* **License**: MIT License (`synth-plugin-sdk/LICENSE-AIRWINDOWS.txt`).
+* **Copyright**: Copyright (c) 2018 Chris Johnson; ButterComp2 source also credits Copyright (c) 2016 airwindows.
+* **Source**: https://github.com/airwindows/airwindows/tree/master/plugins/LinuxVST/src
