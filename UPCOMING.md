@@ -68,6 +68,7 @@
 	* Added **bus insert effect engines**: synth-slot engines that take over selected sample tracks and lower-numbered synth parts (chosen with on/off params in their `Mixer` section) instead of mixing them directly. Pick the engine for the effect you want.
 	* **`SIDECHAIN`** (`/System/Synths/SIDECHAIN.psyn`) ducks the bus from an envelope follower with `Intensity`, `Attack`, `Release` and `Curve` (zero latency). A separate `Sidechain` section picks the driving tracks or synths (summed to mono) while they stay in the normal mix, so a kick can duck a pad.
 	* **`GLUE`** (`/System/Synths/GLUE.psyn`) is a glue compressor for the bus with `Compress`, `Output` and `Dry/Wet` (a float port of Airwindows ButterComp2).
+	* **`COLORS`** (`/System/Synths/COLORS.psyn`) colours the bus with one of eight console models (`Color`: Dark, Rock, Lush, Vibe, Holo, Punch, Steel, Tube) with `Input Trim`, `Output Trim` and `Dry/Wet` (a float port of Airwindows BussColors4).
 	* **Plugin Audio Input**: `.psyn` engines packaged with `--audio-input 1` now receive host audio through `voice_render_audio_in`, and choose their own routed sources from patch params. Existing plugins are unaffected. See [`docs/custom_synth_sdk.md`](docs/custom_synth_sdk.md).
 
 13. **Pattern View Note Display Option (All 3 Devices)**

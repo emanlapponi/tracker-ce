@@ -38,7 +38,7 @@ LDFLAGS       := -nostartfiles --specs=nano.specs \
                  -Wl,--wrap=malloc -Wl,--wrap=free -Wl,--wrap=calloc \
                  -Wl,--wrap=_malloc_r -Wl,--wrap=_free_r -Wl,--wrap=_calloc_r
 
-all: $(BUILD_DIR)/CHIP.psyn $(BUILD_DIR)/SIDECHAIN.psyn $(BUILD_DIR)/GLUE.psyn $(BUILD_DIR)/LICENSE-AIRWINDOWS.txt
+all: $(BUILD_DIR)/CHIP.psyn $(BUILD_DIR)/SIDECHAIN.psyn $(BUILD_DIR)/GLUE.psyn $(BUILD_DIR)/COLORS.psyn $(BUILD_DIR)/LICENSE-AIRWINDOWS.txt
 
 $(BUILD_DIR)/LICENSE-AIRWINDOWS.txt: $(SDK_DIR)/LICENSE-AIRWINDOWS.txt
 	@mkdir -p $(BUILD_DIR)
@@ -99,8 +99,9 @@ endef
 
 $(eval $(call BUS_ENGINE,SIDECHAIN,sidechain,Bus Sidechain))
 $(eval $(call BUS_ENGINE,GLUE,glue,Bus Glue))
+$(eval $(call BUS_ENGINE,COLORS,colors,Bus Colors))
 
-$(BUILD_DIR)/GLUE.psyn: | $(BUILD_DIR)/LICENSE-AIRWINDOWS.txt
+$(BUILD_DIR)/GLUE.psyn $(BUILD_DIR)/COLORS.psyn: | $(BUILD_DIR)/LICENSE-AIRWINDOWS.txt
 
 clean:
 	rm -rf $(BUILD_DIR)
