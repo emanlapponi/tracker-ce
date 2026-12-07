@@ -1,9 +1,9 @@
 /**
  * REESE — Reese Bass synth plugin (.psyn)
  *
- * Free-running detuned saws + sine sub -> 24 dB/oct LP (key track, bipolar filter env,
- * tempo-syncable LFO) -> 2x oversampled tanh shaper -> LR4 crossover (mono lows, widened
- * highs) -> output high-pass + soft limiter.
+ * Free-running detuned saws + sine sub -> morphable 24 dB/oct LP / 3-notch filter
+ * (key track, bipolar filter env, tempo-syncable LFO) -> 2x oversampled tanh shaper ->
+ * LR4 crossover (mono lows, widened highs) -> output high-pass + soft limiter.
  *
  * Build: make -C synth-plugin-sdk
  */
@@ -21,7 +21,7 @@ namespace polysynth
 namespace
 {
 
-// Declared in editor order: Oscillator, Filter, Filter Env, LFO, Shaper, Voice.
+// Keep existing IDs stable for saved patches; editor order is defined in the layouts.
 enum class ReeseParamId : int
 {
     // Oscillator
@@ -58,6 +58,9 @@ enum class ReeseParamId : int
     kPlayMode,
     kGlide,
     kVolume,
+    kCombMix,
+    kCombInterval,
+    kCombShift,
 };
 
 enum class AdsrStage : uint8_t
@@ -132,6 +135,54 @@ struct Svf2
         ic1 = 2.0f * v1 - ic1;
         ic2 = 2.0f * v2 - ic2;
         return v2;
+    }
+};
+
+/// Stable biquad notch with resonance-controlled width.
+struct Notch2
+{
+    float b0 = 1.0f;
+    float b1 = 0.0f;
+    float b2 = 0.0f;
+    float a1 = 0.0f;
+    float a2 = 0.0f;
+    float z1 = 0.0f;
+    float z2 = 0.0f;
+    bool active = false;
+
+    void set(float hz, float resonance)
+    {
+        const float cycles = hz * (1.0f / kSampleRate);
+        active = cycles < 0.44f;
+        if (!active)
+        {
+            z1 = 0.0f;
+            z2 = 0.0f;
+            return;
+        }
+
+        const float sinW = fastSine(cycles);
+        const float cosW = fastSine(cycles + 0.25f);
+        const float q = 0.6f + 2.4f * std::clamp(resonance, 0.0f, 1.0f);
+        const float alpha = sinW / (2.0f * q);
+        const float invA0 = 1.0f / (1.0f + alpha);
+        b0 = invA0;
+        b1 = -2.0f * cosW * invA0;
+        b2 = invA0;
+        a1 = b1;
+        a2 = (1.0f - alpha) * invA0;
+    }
+
+    float process(float in)
+    {
+        if (!active)
+        {
+            return in;
+        }
+        const float out = b0 * in + z1;
+        z1 = b1 * in - a1 * out + z2;
+        z2 = b2 * in - a2 * out;
+        return out;
     }
 };
 
@@ -267,8 +318,14 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
         const float cutoffOctaves =
           keyTrackOctaves + filterAmount * filterEnv.value * 4.0f + lfoDepth * lfoValue * 2.0f;
         const float cutoffHz = std::clamp(cutoff * fastPow2(cutoffOctaves), 20.0f, 12000.0f);
-        filter1.set(fastTanPi(cutoffHz * invSr), 2.0f - 1.95f * resonance);
-        filter2.set(fastTanPi(cutoffHz * invSr), 1.4142f);
+        const float fltG = fastTanPi(cutoffHz * invSr);
+        filter1.set(fltG, 2.0f - 1.95f * resonance);
+        filter2.set(fltG, 1.4142f);
+        const float intervalRatio = fastPow2(combInterval * (1.0f / 12.0f));
+        const float combHz = cutoffHz * fastPow2(combShift * (1.0f / 12.0f));
+        comb0.set(std::max(5.0f, combHz / intervalRatio), resonance);
+        comb1.set(std::max(5.0f, combHz), resonance);
+        comb2.set(std::max(5.0f, combHz * intervalRatio), resonance);
 
         const float xoverG = fastTanPi(crossoverHz * invSr);
         xover1.set(xoverG, 1.4142f);
@@ -313,7 +370,9 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
             subPhase = wrapPhase(subPhase + incSub);
             const float saws = (phase0 + phase1 + phase2) * (2.0f / 3.0f) - 1.0f;
 
-            const float filtered = filter2.lowpass(filter1.lowpass(saws));
+            const float lp = filter2.lowpass(filter1.lowpass(saws));
+            const float notched = comb2.process(comb1.process(comb0.process(saws)));
+            const float filtered = lp + (notched - lp) * combMix;
 
             // Sub bypasses detune and filter.
             const float pre = filtered + fastSine(subPhase) * subLevel;
@@ -462,6 +521,42 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
             .valueFormatter = createPercentFormatter(),
           },
           [](auto& voice, Patch::optional_paramvalue_t val) { voice.resonance = *val; });
+
+        helper.addParam(
+          *ReeseParamId::kCombMix,
+          {
+            .displayName = "Comb Mix",
+            .defaultValue = 0.0f,
+            .minValue = 0.0f,
+            .maxValue = 1.0f,
+            .valueFormatter = createPercentFormatter(),
+          },
+          [](auto& voice, Patch::optional_paramvalue_t val) { voice.combMix = *val; });
+
+        helper.addParam(
+          *ReeseParamId::kCombInterval,
+          {
+            .displayName = "Comb Interval",
+            .defaultValue = 12.0f,
+            .minValue = 5.0f,
+            .maxValue = 24.0f,
+            .valueFormatter = [](const Patch& /*patch*/, Patch::paramvalue_t value)
+            { return fmt::format("{:d} st", static_cast<int>(std::lround(value))); },
+          },
+          [](auto& voice, Patch::optional_paramvalue_t val)
+          { voice.combInterval = std::round(*val); });
+
+        helper.addParam(
+          *ReeseParamId::kCombShift,
+          {
+            .displayName = "Comb Shift",
+            .defaultValue = 0.0f,
+            .minValue = -36.0f,
+            .maxValue = 0.0f,
+            .valueFormatter = [](const Patch& /*patch*/, Patch::paramvalue_t value)
+            { return fmt::format("{:.1f} st", value); },
+          },
+          [](auto& voice, Patch::optional_paramvalue_t val) { voice.combShift = *val; });
 
         helper.addParam(
           *ReeseParamId::kKeyTrack,
@@ -779,6 +874,12 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
                                   param(ReeseParamId::kKeyTrack) },
                   },
                   {
+                    .name = "Notch Comb",
+                    .elements = { param(ReeseParamId::kCombMix),
+                                  param(ReeseParamId::kCombInterval),
+                                  param(ReeseParamId::kCombShift) },
+                  },
+                  {
                     .name = "Envelope",
                     .elements = { param(ReeseParamId::kFilterAttack),
                                   param(ReeseParamId::kFilterDecay),
@@ -854,6 +955,9 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
                 .shortName = "Filter",
                 .elements = { param(ReeseParamId::kCutoff),
                               param(ReeseParamId::kResonance),
+                              param(ReeseParamId::kCombMix),
+                              param(ReeseParamId::kCombInterval),
+                              param(ReeseParamId::kCombShift),
                               param(ReeseParamId::kKeyTrack) },
               },
               {
@@ -967,6 +1071,9 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
     // Filter
     float cutoff = 500.0f;
     float resonance = 0.2f;
+    float combMix = 0.0f;
+    float combInterval = 12.0f;
+    float combShift = 0.0f;
     float keyTrack = 0.5f;
 
     // Filter envelope
@@ -1012,6 +1119,9 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
 
     Svf2 filter1;
     Svf2 filter2;
+    Notch2 comb0;
+    Notch2 comb1;
+    Notch2 comb2;
     Svf2 xover1;
     Svf2 xover2;
     float prevPre = 0.0f;
