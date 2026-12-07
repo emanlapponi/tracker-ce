@@ -78,6 +78,7 @@ static constexpr std::array<const char*, 3> kLfoShapeNames = { "Triangle", "Saw"
 
 static constexpr float kWidthDelaySamples = 353.0f; // ~8 ms Haas delay for the widened highs
 static constexpr int kWidthBufSize = 512;           // power of two, > kWidthDelaySamples
+static constexpr float kCombMinHz = 30.0f;          // floor at the output HPF; lower is inaudible
 
 using sdk::fastPow2;
 using sdk::fastSine;
@@ -323,9 +324,9 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
         filter2.set(fltG, 1.4142f);
         const float intervalRatio = fastPow2(combInterval * (1.0f / 12.0f));
         const float combHz = cutoffHz * fastPow2(combShift * (1.0f / 12.0f));
-        comb0.set(std::max(5.0f, combHz / intervalRatio), resonance);
-        comb1.set(std::max(5.0f, combHz), resonance);
-        comb2.set(std::max(5.0f, combHz * intervalRatio), resonance);
+        comb0.set(std::max(kCombMinHz, combHz / intervalRatio), resonance);
+        comb1.set(std::max(kCombMinHz, combHz), resonance);
+        comb2.set(std::max(kCombMinHz, combHz * intervalRatio), resonance);
 
         const float xoverG = fastTanPi(crossoverHz * invSr);
         xover1.set(xoverG, 1.4142f);
