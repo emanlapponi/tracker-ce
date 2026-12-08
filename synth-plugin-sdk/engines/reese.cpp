@@ -674,7 +674,7 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
           *ReeseParamId::kNotchWidth,
           {
             .displayName = "Notch Width",
-            .defaultValue = 0.4f,
+            .defaultValue = 0.6f,
             .minValue = 0.0f,
             .maxValue = 1.0f,
             .valueFormatter = createPercentFormatter(),
@@ -685,7 +685,7 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
           *ReeseParamId::kNotchResonance,
           {
             .displayName = "Notch Resonance",
-            .defaultValue = 0.8f,
+            .defaultValue = 1.0f,
             .minValue = 0.0f,
             .maxValue = 1.0f,
             .valueFormatter = createPercentFormatter(),
@@ -1204,8 +1204,8 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
 
     // Filter
     float notchFreq = 220.0f;
-    float notchWidth = 0.4f;
-    float notchResonance = 0.8f;
+    float notchWidth = 0.6f;
+    float notchResonance = 1.0f;
     float cutoff = 500.0f;
     float resonance = 0.4f;
     float keyTrack = 0.5f;
@@ -1251,8 +1251,8 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
     float smoothLpG = 0.0356f;
     float smoothNotchCycles = 220.0f / kSampleRate;
     float smoothLpDamping = 1.4142f;
-    float smoothNotchWidth = 0.4f;
-    float smoothNotchDepth = 0.8f;
+    float smoothNotchWidth = 0.6f;
+    float smoothNotchDepth = 1.0f;
 
     float phase0 = 0.0f;
     float phase1 = 0.33f;
