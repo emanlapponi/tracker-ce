@@ -1,9 +1,10 @@
 /**
  * REESE — Reese Bass synth plugin (.psyn)
  *
- * Free-running detuned saws + sine sub -> morphable 24 dB/oct LP / 3-notch filter
- * (key track, bipolar filter env, tempo-syncable LFO) -> 2x oversampled tanh shaper ->
- * LR4 crossover (mono lows, widened highs) -> output high-pass + soft limiter.
+ * Free-running band-limited saws -> band-reject notch (freq, width, depth) ->
+ * 24 dB/oct LP (key track, bipolar filter env, tempo-syncable LFO) -> 2x oversampled
+ * tanh shaper (with bypass sub) -> LR4 crossover (mono lows, widened highs) ->
+ * output high-pass + soft limiter.
  *
  * Build: make -C synth-plugin-sdk
  */
@@ -15,6 +16,10 @@
 #include <array>
 #include <cmath>
 
+#ifdef REESE_SELF_TEST
+#include <cstdio>
+#endif
+
 namespace polysynth
 {
 
@@ -22,6 +27,7 @@ namespace
 {
 
 // Keep existing IDs stable for saved patches; editor order is defined in the layouts.
+// IDs 28-30: comb Mix/Interval/Shift removed; reused for the notch filter.
 enum class ReeseParamId : int
 {
     // Oscillator
@@ -58,9 +64,9 @@ enum class ReeseParamId : int
     kPlayMode,
     kGlide,
     kVolume,
-    kCombMix,
-    kCombInterval,
-    kCombShift,
+    kNotchFreq,
+    kNotchWidth,
+    kNotchResonance,
 };
 
 enum class AdsrStage : uint8_t
@@ -78,7 +84,6 @@ static constexpr std::array<const char*, 3> kLfoShapeNames = { "Triangle", "Saw"
 
 static constexpr float kWidthDelaySamples = 353.0f; // ~8 ms Haas delay for the widened highs
 static constexpr int kWidthBufSize = 512;           // power of two, > kWidthDelaySamples
-static constexpr float kCombMinHz = 30.0f;          // floor at the output HPF; lower is inaudible
 
 using sdk::fastPow2;
 using sdk::fastSine;
@@ -88,6 +93,23 @@ using sdk::noteToFreq;
 inline float wrapPhase(float x)
 {
     return (x >= 1.0f) ? x - 1.0f : x;
+}
+
+// PolyBLEP removes the discontinuity that otherwise aliases when a saw wraps.
+inline float saw(float phase, float increment)
+{
+    float correction = 0.0f;
+    if (phase < increment)
+    {
+        const float t = phase / increment;
+        correction = 2.0f * t - t * t - 1.0f;
+    }
+    else if (phase > 1.0f - increment)
+    {
+        const float t = (phase - 1.0f) / increment;
+        correction = t * t + 2.0f * t + 1.0f;
+    }
+    return 2.0f * phase - 1.0f - correction;
 }
 
 inline float fastTanh(float x)
@@ -112,7 +134,7 @@ inline float timeToCoeff(float timeSec)
     return 1.0f - fastPow2(-1.442695f / (std::max(timeSec, 0.002f) * kSampleRate));
 }
 
-/// Zero-delay-feedback 2-pole low-pass; two in series give 24 dB/oct.
+/// TPT-style 2-pole low-pass; states stay continuous during sweeps.
 struct Svf2
 {
     float ic1 = 0.0f;
@@ -128,7 +150,7 @@ struct Svf2
         a3 = g * a2;
     }
 
-    float lowpass(float in)
+    float process(float in)
     {
         const float v3 = in - ic2;
         const float v1 = a1 * ic1 + a2 * v3;
@@ -139,7 +161,7 @@ struct Svf2
     }
 };
 
-/// Stable biquad notch with resonance-controlled width.
+/// Band-reject biquad; width 0 narrow (Q=10), 1 wide (Q=0.7).
 struct Notch2
 {
     float b0 = 1.0f;
@@ -151,9 +173,8 @@ struct Notch2
     float z2 = 0.0f;
     bool active = false;
 
-    void set(float hz, float resonance)
+    void set(float cycles, float width)
     {
-        const float cycles = hz * (1.0f / kSampleRate);
         active = cycles < 0.44f;
         if (!active)
         {
@@ -161,10 +182,9 @@ struct Notch2
             z2 = 0.0f;
             return;
         }
-
         const float sinW = fastSine(cycles);
         const float cosW = fastSine(cycles + 0.25f);
-        const float q = 0.6f + 2.4f * std::clamp(resonance, 0.0f, 1.0f);
+        const float q = 10.0f - 9.3f * std::clamp(width, 0.0f, 1.0f);
         const float alpha = sinW / (2.0f * q);
         const float invA0 = 1.0f / (1.0f + alpha);
         b0 = invA0;
@@ -246,6 +266,122 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
   public:
     ReeseSynthVoice() = default;
 
+#ifdef REESE_SELF_TEST
+    static int selfTest()
+    {
+        int failures = 0;
+        auto check = [&](bool passed, const char* name)
+        {
+            std::printf("%s: %s\n", passed ? "PASS" : "FAIL", name);
+            failures += !passed;
+        };
+        InstrumentVoiceContext ctx{};
+        ctx.tempo = 120.0f;
+        std::array<float, kAudioBufferSize> left{}, right{};
+        AudioBufferStereoRef out{ AudioBufferRef(left), AudioBufferRef(right) };
+
+        // A sub-only held note isolates gain clicks from saw edges and filters.
+        ReeseSynthVoice voice;
+        voice.subLevel = 1.0f;
+        voice.subOctaveMult = 1.0f;
+        voice.cutoff = 20.0f;
+        voice.notchResonance = 0.0f;
+        voice.filterAmount = 0.0f;
+        voice.keyTrack = 0.0f;
+        voice.lfoDepth = 0.0f;
+        voice.dryWet = 0.0f;
+        voice.widening = 0.0f;
+        voice.onNoteOn(ctx, 45, 1.0f, false);
+        for (int i = 0; i < 100; ++i) voice.renderVoiceAudio(ctx, out);
+        const float previous = left.back();
+        voice.onNoteOn(ctx, 45, 0.1f, true);
+        voice.renderVoiceAudio(ctx, out);
+        check(std::fabs(left.front() - previous) < 0.025f,
+              "legato velocity change has no gain step");
+
+        ReeseSynthVoice glide;
+        glide.onNoteOn(ctx, 33, 1.0f, false);
+        for (int i = 0; i < 100; ++i) glide.renderVoiceAudio(ctx, out);
+        const float phase = glide.subPhase;
+        glide.onNoteOn(ctx, 69, 1.0f, true);
+        glide.renderVoiceAudio(ctx, out);
+        const float oldAdvance = sdk::noteToFreq(33) * glide.subOctaveMult *
+                                 static_cast<float>(kAudioBufferSize) / kSampleRate;
+        check(std::fabs(wrapPhase(glide.subPhase - phase + 1.0f) - oldAdvance) > 0.001f,
+              "glide updates oscillator pitch within the block");
+
+        ReeseSynthVoice reference, swept;
+        reference.dryWet = swept.dryWet = 0.0f;
+        reference.subLevel = swept.subLevel = 0.0f;
+        reference.filterAmount = swept.filterAmount = 0.0f;
+        reference.lfoDepth = swept.lfoDepth = 0.0f;
+        reference.onNoteOn(ctx, 43, 1.0f, false);
+        swept.onNoteOn(ctx, 43, 1.0f, false);
+        for (int i = 0; i < 100; ++i)
+        {
+            reference.renderVoiceAudio(ctx, out);
+            swept.renderVoiceAudio(ctx, out);
+        }
+        reference.renderVoiceAudio(ctx, out);
+        const float unchanged = left.front();
+        swept.cutoff = 12000.0f;
+        swept.notchFreq = 8000.0f;
+        swept.resonance = 1.0f;
+        swept.renderVoiceAudio(ctx, out);
+        check(std::fabs(left.front() - unchanged) < 0.002f,
+              "filter knob jump is smoothed at the next block boundary");
+
+        auto notchEnergy = [](float width, float depth, float frequency)
+        {
+            Notch2 filter;
+            filter.set(220.0f / kSampleRate, width);
+            float energy = 0.0f;
+            for (int i = 0; i < 16384; ++i)
+            {
+                const float input = fastSine(static_cast<float>(i) * frequency / kSampleRate);
+                const float output = input + (filter.process(input) - input) * depth;
+                if (i >= 8192) energy += output * output;
+            }
+            return energy;
+        };
+        check(notchEnergy(0.0f, 1.0f, 220.0f) < notchEnergy(0.0f, 0.0f, 220.0f) * 0.001f,
+              "full-depth notch rejects its center frequency");
+        check(notchEnergy(1.0f, 1.0f, 250.0f) < notchEnergy(0.0f, 1.0f, 250.0f) * 0.25f,
+              "wider notch rejects more neighboring frequencies");
+        check(std::fabs(saw(0.00001f, 0.01f) - saw(0.99999f, 0.01f)) < 0.01f,
+              "band-limited saw has no hard wrap discontinuity");
+
+        ReeseSynthVoice ringing;
+        ringing.cutoff = 1000.0f;
+        ringing.resonance = 1.0f;
+        ringing.notchResonance = 0.0f;
+        ringing.subLevel = 0.0f;
+        ringing.filterAmount = 0.0f;
+        ringing.lfoDepth = 0.0f;
+        ringing.keyTrack = 0.0f;
+        ringing.dryWet = 0.0f;
+        ringing.onNoteOn(ctx, 43, 1.0f, false);
+        bool finite = true;
+        for (int block = 0; block < 500; ++block)
+        {
+            ringing.cutoff = (block & 1) ? 12000.0f : 40.0f;
+            ringing.notchFreq = (block & 1) ? 40.0f : 12000.0f;
+            ringing.renderVoiceAudio(ctx, out);
+            for (float sample : left) finite &= std::isfinite(sample) && std::fabs(sample) <= 1.0f;
+            finite &= std::isfinite(ringing.filter1.ic1) && std::fabs(ringing.filter1.ic1) < 20.0f;
+            finite &= std::isfinite(ringing.notch.z2) && std::fabs(ringing.notch.z2) < 20.0f;
+        }
+        check(finite, "extreme held-note filter sweeps remain finite and bounded");
+
+        voice.ampReleaseSec = 0.01f;
+        voice.onNoteOff(ctx, 45);
+        for (int i = 0; i < 100 && voice.isActive(); ++i) voice.renderVoiceAudio(ctx, out);
+        check(!voice.isActive() && std::fabs(left.back()) < 0.0001f,
+              "release reaches silence before voice sleep");
+        return failures;
+    }
+#endif
+
     bool isActive() final { return ampEnv.stage != AdsrStage::kIdle; }
 
     void tickIdle(const InstrumentVoiceContext& ctx) final
@@ -267,7 +403,7 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
         }
         targetNote = target;
         hasPlayedAnyNote = true;
-        velocityGain = velocity;
+        targetVelocity = velocity;
 
         if (!isLegatoStep || ampEnv.stage == AdsrStage::kIdle ||
             ampEnv.stage == AdsrStage::kRelease)
@@ -297,65 +433,24 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
         }
 
         const float invSr = 1.0f / kSampleRate;
-        const float blockSamples = static_cast<float>(kAudioBufferSize);
-
-        // LFO and filter coefficients update once per block.
-        lfoPhase = wrapPhase(lfoPhase + lfoFrequency(ctx) * blockSamples * invSr);
-        float lfoValue = 0.0f;
-        if (lfoShape == 0)
-        {
-            lfoValue = 4.0f * std::fabs(lfoPhase - 0.5f) - 1.0f;
-        }
-        else if (lfoShape == 1)
-        {
-            lfoValue = 2.0f * lfoPhase - 1.0f;
-        }
-        else
-        {
-            lfoValue = (lfoPhase < 0.5f) ? -1.0f : 1.0f;
-        }
-
-        const float keyTrackOctaves = (currentNote - 60.0f) * (1.0f / 12.0f) * keyTrack;
-        const float cutoffOctaves =
-          keyTrackOctaves + filterAmount * filterEnv.value * 4.0f + lfoDepth * lfoValue * 2.0f;
-        const float cutoffHz = std::clamp(cutoff * fastPow2(cutoffOctaves), 20.0f, 12000.0f);
-        const float fltG = fastTanPi(cutoffHz * invSr);
-        filter1.set(fltG, 2.0f - 1.95f * resonance);
-        filter2.set(fltG, 1.4142f);
-        const float intervalRatio = fastPow2(combInterval * (1.0f / 12.0f));
-        const float rawHz = cutoffHz * fastPow2(combShift * (1.0f / 12.0f));
-        const float loHz = rawHz / intervalRatio;
-        if (loHz < kCombMinHz)
-        {
-            // Keep the bank spread even when clamped: lowest notch at the floor,
-            // upper notches keep their spacing above it.
-            comb0.set(kCombMinHz, resonance);
-            comb1.set(kCombMinHz * intervalRatio, resonance);
-            comb2.set(kCombMinHz * intervalRatio * intervalRatio, resonance);
-        }
-        else
-        {
-            comb0.set(loHz, resonance);
-            comb1.set(rawHz, resonance);
-            comb2.set(rawHz * intervalRatio, resonance);
-        }
+        const float lfoIncrement = lfoFrequency(ctx) * invSr;
+        const float smoothCoeff = timeToCoeff(0.003f);
+        // Same static Q as the plain filter: k = 2 - 1.95r (less resonance, warmer).
+        const float lpDamping = 2.0f - 1.95f * std::clamp(resonance, 0.0f, 1.0f);
+        // Same static Q as the plain filter, re-normalized for the band-reject.
+        const float notchWidthDamping = std::clamp(notchWidth, 0.0f, 1.0f);
+        const float notchDepth = std::clamp(notchResonance, 0.0f, 1.0f);
 
         const float xoverG = fastTanPi(crossoverHz * invSr);
         xover1.set(xoverG, 1.4142f);
         xover2.set(xoverG, 1.4142f);
-
-        const float freq = noteToFreq(static_cast<note_t>(0), currentNote);
-        const float inc0 = freq * detune[0] * invSr;
-        const float inc1 = freq * detune[1] * invSr;
-        const float inc2 = freq * detune[2] * invSr;
-        const float incSub = freq * subOctaveMult * invSr;
 
         const float ampAttackInc = invSr / std::max(ampAttackSec, 0.001f);
         const float ampDecayCoeff = timeToCoeff(ampDecaySec);
         const float ampReleaseCoeff = timeToCoeff(ampReleaseSec);
         const float fltAttackInc = invSr / std::max(filterAttackSec, 0.001f);
         const float fltDecayCoeff = timeToCoeff(filterDecaySec);
-        const float glideCoeff = timeToCoeff(glideTimeSec);
+        const float glideCoeff = glideTimeSec > 0.001f ? timeToCoeff(glideTimeSec) : 1.0f;
 
         const float driveGain = fastPow2(driveDb * (1.0f / 6.0206f));
         const float toneCoeff = std::min(1.0f, 6.2832f * 500.0f * fastPow2(tone * 6.0f) * invSr);
@@ -363,29 +458,56 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
 
         for (size_t i = 0; i < kAudioBufferSize; ++i)
         {
-            if (glideTimeSec > 0.001f)
-            {
-                currentNote += (targetNote - currentNote) * glideCoeff;
-            }
-            else
-            {
-                currentNote = targetNote;
-            }
+            currentNote += (targetNote - currentNote) * glideCoeff;
 
             const float amp =
               ampEnv.tick(ampAttackInc, ampDecayCoeff, ampSustain, ampReleaseCoeff);
             filterEnv.tick(fltAttackInc, fltDecayCoeff, filterSustain, ampReleaseCoeff);
+
+            lfoPhase = wrapPhase(lfoPhase + lfoIncrement);
+            if ((i & 7) == 0)
+            {
+                const float lfoValue = lfoShape == 0 ? 4.0f * std::fabs(lfoPhase - 0.5f) - 1.0f :
+                                       lfoShape == 1 ? 2.0f * lfoPhase - 1.0f :
+                                       lfoPhase < 0.5f ? -1.0f : 1.0f;
+                const float envOctaves = filterAmount * filterEnv.value * 4.0f;
+                const float keyOctaves = (currentNote - 60.0f) * (1.0f / 12.0f) * keyTrack;
+                const float cutoffHz = std::clamp(
+                  cutoff * fastPow2(keyOctaves + envOctaves + lfoDepth * lfoValue * 2.0f),
+                  20.0f, 12000.0f);
+                const float notchHz = std::clamp(notchFreq * fastPow2(envOctaves), 20.0f, 12000.0f);
+                targetLpG = fastTanPi(cutoffHz * invSr);
+                targetNotchCycles = notchHz * invSr;
+            }
+            smoothLpG += (targetLpG - smoothLpG) * smoothCoeff;
+            smoothNotchCycles += (targetNotchCycles - smoothNotchCycles) * smoothCoeff;
+            smoothLpDamping += (lpDamping - smoothLpDamping) * smoothCoeff;
+            smoothNotchWidth += (notchWidthDamping - smoothNotchWidth) * smoothCoeff;
+            smoothNotchDepth += (notchDepth - smoothNotchDepth) * smoothCoeff;
+            velocityGain += (targetVelocity - velocityGain) * smoothCoeff;
+            smoothVolume += (volumeMult - smoothVolume) * smoothCoeff;
+            filter1.set(smoothLpG, smoothLpDamping);
+            filter2.set(smoothLpG, 1.4142f);
+            notch.set(smoothNotchCycles, smoothNotchWidth);
+
+            const float freq = noteToFreq(static_cast<note_t>(0), currentNote + pitchBendSemitones);
+            const float inc0 = std::min(freq * detune[0] * invSr, 0.45f);
+            const float inc1 = std::min(freq * detune[1] * invSr, 0.45f);
+            const float inc2 = std::min(freq * detune[2] * invSr, 0.45f);
+            const float incSub = std::min(freq * subOctaveMult * invSr, 0.45f);
 
             // Oscillator phases free-run: never reset on note-on.
             phase0 = wrapPhase(phase0 + inc0);
             phase1 = wrapPhase(phase1 + inc1);
             phase2 = wrapPhase(phase2 + inc2);
             subPhase = wrapPhase(subPhase + incSub);
-            const float saws = (phase0 + phase1 + phase2) * (2.0f / 3.0f) - 1.0f;
+            const float saws = (saw(phase0, inc0) + saw(phase1, inc1) + saw(phase2, inc2)) *
+                               (1.0f / 3.0f);
 
-            const float lp = filter2.lowpass(filter1.lowpass(saws));
-            const float notched = comb2.process(comb1.process(comb0.process(saws)));
-            const float filtered = lp + (notched - lp) * combMix;
+            // Notch -> depth mix -> LP.
+            const float notched = notch.process(saws);
+            const float notchedDepth = saws + (notched - saws) * smoothNotchDepth;
+            const float filtered = filter2.process(filter1.process(notchedDepth));
 
             // Sub bypasses detune and filter.
             const float pre = filtered + fastSine(subPhase) * subLevel;
@@ -399,7 +521,7 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
             const float mixed = pre + (toneState - pre) * dryWet;
 
             // LR4-style split: mono lows, widened highs.
-            const float low = xover2.lowpass(xover1.lowpass(mixed));
+            const float low = xover2.process(xover1.process(mixed));
             const float high = mixed - low;
             const int readIdx = (widthPos + kWidthBufSize - static_cast<int>(kWidthDelaySamples)) &
                                 (kWidthBufSize - 1);
@@ -407,17 +529,18 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
             widthBuf[widthPos] = high;
             widthPos = (widthPos + 1) & (kWidthBufSize - 1);
 
-            const float gain = amp * velocityGain * volumeMult;
-            float left = (low + high) * gain;
-            float right = (low + high * (1.0f - widening) + delayed * widening) * gain;
+            float left = low + high;
+            float right = low + high * (1.0f - widening) + delayed * widening;
 
             hpL += (left - hpL) * hpCoeff;
             hpR += (right - hpR) * hpCoeff;
             left -= hpL;
             right -= hpR;
 
-            outL[i] = fastTanh(left);
-            outR[i] = fastTanh(right);
+            // Apply the amp after the DC blocker so its tail cannot click at voice sleep.
+            const float gain = amp * velocityGain * smoothVolume;
+            outL[i] = fastTanh(left * gain);
+            outR[i] = fastTanh(right * gain);
         }
     }
 
@@ -527,7 +650,7 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
           *ReeseParamId::kResonance,
           {
             .displayName = "Resonance",
-            .defaultValue = 0.2f,
+            .defaultValue = 0.4f,
             .minValue = 0.0f,
             .maxValue = 1.0f,
             .midiCC = *MidiCCs::kFilterResonance,
@@ -536,40 +659,38 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
           [](auto& voice, Patch::optional_paramvalue_t val) { voice.resonance = *val; });
 
         helper.addParam(
-          *ReeseParamId::kCombMix,
+          *ReeseParamId::kNotchFreq,
           {
-            .displayName = "Comb Mix",
-            .defaultValue = 0.0f,
+            .displayName = "Notch Freq",
+            .defaultValue = 220.0f,
+            .minValue = 40.0f,
+            .maxValue = 12000.0f,
+            .editCurve = Patch::Metadata::Param::Curve::kExponential,
+            .valueFormatter = createFrequencyFormatter(),
+          },
+          [](auto& voice, Patch::optional_paramvalue_t val) { voice.notchFreq = *val; });
+
+        helper.addParam(
+          *ReeseParamId::kNotchWidth,
+          {
+            .displayName = "Notch Width",
+            .defaultValue = 0.4f,
             .minValue = 0.0f,
             .maxValue = 1.0f,
             .valueFormatter = createPercentFormatter(),
           },
-          [](auto& voice, Patch::optional_paramvalue_t val) { voice.combMix = *val; });
+          [](auto& voice, Patch::optional_paramvalue_t val) { voice.notchWidth = *val; });
 
         helper.addParam(
-          *ReeseParamId::kCombInterval,
+          *ReeseParamId::kNotchResonance,
           {
-            .displayName = "Comb Interval",
-            .defaultValue = 12.0f,
-            .minValue = 5.0f,
-            .maxValue = 24.0f,
-            .valueFormatter = [](const Patch& /*patch*/, Patch::paramvalue_t value)
-            { return fmt::format("{:d} st", static_cast<int>(std::lround(value))); },
+            .displayName = "Notch Resonance",
+            .defaultValue = 0.8f,
+            .minValue = 0.0f,
+            .maxValue = 1.0f,
+            .valueFormatter = createPercentFormatter(),
           },
-          [](auto& voice, Patch::optional_paramvalue_t val)
-          { voice.combInterval = std::round(*val); });
-
-        helper.addParam(
-          *ReeseParamId::kCombShift,
-          {
-            .displayName = "Comb Shift",
-            .defaultValue = 0.0f,
-            .minValue = -36.0f,
-            .maxValue = 0.0f,
-            .valueFormatter = [](const Patch& /*patch*/, Patch::paramvalue_t value)
-            { return fmt::format("{:.1f} st", value); },
-          },
-          [](auto& voice, Patch::optional_paramvalue_t val) { voice.combShift = *val; });
+          [](auto& voice, Patch::optional_paramvalue_t val) { voice.notchResonance = *val; });
 
         helper.addParam(
           *ReeseParamId::kKeyTrack,
@@ -614,7 +735,7 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
           *ReeseParamId::kFilterSustain,
           {
             .displayName = "Filter Sustain",
-            .defaultValue = 0.4f,
+            .defaultValue = 0.0f,
             .minValue = 0.0f,
             .maxValue = 1.0f,
             .midiCC = *MidiCCs::kFilterEnvSustain,
@@ -881,16 +1002,16 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
                 .shortName = "Filter",
                 .subsections = {
                   {
+                    .name = "Notch",
+                    .elements = { param(ReeseParamId::kNotchFreq),
+                                  param(ReeseParamId::kNotchWidth),
+                                  param(ReeseParamId::kNotchResonance) },
+                  },
+                  {
                     .name = "Low-pass",
                     .elements = { param(ReeseParamId::kCutoff),
                                   param(ReeseParamId::kResonance),
                                   param(ReeseParamId::kKeyTrack) },
-                  },
-                  {
-                    .name = "Notch Comb",
-                    .elements = { param(ReeseParamId::kCombMix),
-                                  param(ReeseParamId::kCombInterval),
-                                  param(ReeseParamId::kCombShift) },
                   },
                   {
                     .name = "Envelope",
@@ -966,11 +1087,11 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
               {
                 .name = "Filter",
                 .shortName = "Filter",
-                .elements = { param(ReeseParamId::kCutoff),
+                .elements = { param(ReeseParamId::kNotchFreq),
+                              param(ReeseParamId::kNotchWidth),
+                              param(ReeseParamId::kNotchResonance),
+                              param(ReeseParamId::kCutoff),
                               param(ReeseParamId::kResonance),
-                              param(ReeseParamId::kCombMix),
-                              param(ReeseParamId::kCombInterval),
-                              param(ReeseParamId::kCombShift),
                               param(ReeseParamId::kKeyTrack) },
               },
               {
@@ -1082,17 +1203,17 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
     float subOctaveMult = 0.5f;
 
     // Filter
+    float notchFreq = 220.0f;
+    float notchWidth = 0.4f;
+    float notchResonance = 0.8f;
     float cutoff = 500.0f;
-    float resonance = 0.2f;
-    float combMix = 0.0f;
-    float combInterval = 12.0f;
-    float combShift = 0.0f;
+    float resonance = 0.4f;
     float keyTrack = 0.5f;
 
     // Filter envelope
     float filterAttackSec = 0.0f;
     float filterDecaySec = 0.3f;
-    float filterSustain = 0.4f;
+    float filterSustain = 0.0f;
     float filterAmount = 0.3f;
 
     // LFO
@@ -1123,6 +1244,15 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
     float currentNote = 60.0f;
     float targetNote = 60.0f;
     float velocityGain = 1.0f;
+    float targetVelocity = 1.0f;
+    float smoothVolume = 1.0f;
+    float targetLpG = 0.0356f;
+    float targetNotchCycles = 220.0f / kSampleRate;
+    float smoothLpG = 0.0356f;
+    float smoothNotchCycles = 220.0f / kSampleRate;
+    float smoothLpDamping = 1.4142f;
+    float smoothNotchWidth = 0.4f;
+    float smoothNotchDepth = 0.8f;
 
     float phase0 = 0.0f;
     float phase1 = 0.33f;
@@ -1132,9 +1262,7 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
 
     Svf2 filter1;
     Svf2 filter2;
-    Notch2 comb0;
-    Notch2 comb1;
-    Notch2 comb2;
+    Notch2 notch;
     Svf2 xover1;
     Svf2 xover2;
     float prevPre = 0.0f;
@@ -1148,3 +1276,7 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
 } // namespace polysynth
 
 PSYN_REGISTER_CPP_VOICE(polysynth::ReeseSynthVoice)
+
+#ifdef REESE_SELF_TEST
+int main() { return polysynth::ReeseSynthVoice::selfTest(); }
+#endif
