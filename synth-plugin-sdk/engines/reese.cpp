@@ -323,10 +323,22 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
         filter1.set(fltG, 2.0f - 1.95f * resonance);
         filter2.set(fltG, 1.4142f);
         const float intervalRatio = fastPow2(combInterval * (1.0f / 12.0f));
-        const float combHz = cutoffHz * fastPow2(combShift * (1.0f / 12.0f));
-        comb0.set(std::max(kCombMinHz, combHz / intervalRatio), resonance);
-        comb1.set(std::max(kCombMinHz, combHz), resonance);
-        comb2.set(std::max(kCombMinHz, combHz * intervalRatio), resonance);
+        const float rawHz = cutoffHz * fastPow2(combShift * (1.0f / 12.0f));
+        const float loHz = rawHz / intervalRatio;
+        if (loHz < kCombMinHz)
+        {
+            // Keep the bank spread even when clamped: lowest notch at the floor,
+            // upper notches keep their spacing above it.
+            comb0.set(kCombMinHz, resonance);
+            comb1.set(kCombMinHz * intervalRatio, resonance);
+            comb2.set(kCombMinHz * intervalRatio * intervalRatio, resonance);
+        }
+        else
+        {
+            comb0.set(loHz, resonance);
+            comb1.set(rawHz, resonance);
+            comb2.set(rawHz * intervalRatio, resonance);
+        }
 
         const float xoverG = fastTanPi(crossoverHz * invSr);
         xover1.set(xoverG, 1.4142f);
