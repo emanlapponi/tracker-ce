@@ -123,7 +123,7 @@ Use `float` throughout, explicit `.0f` constants, stateless parameter lambdas, a
 
 ### Default patch and UI
 
-The default patch should use the supplied starting point: saw detunes `+12 / 0 / −12 cents`, one-octave-down sine sub at about `70%`, `500 Hz` LP cutoff, `40%` resonance, `50%` key tracking, filter-envelope attack `0`, decay about `300 ms`, sustain `0%` (the envelope sweeps the notch and cutoff up at note-on, then decays back to the knob position), amount `+30%`, quarter-note triangle LFO at `10–20%` cutoff depth, `80 ms` legato glide, `9 dB` drive, `120 Hz` crossover, and widening on the high band. The default notch is `220 Hz`, width `60%`, depth `100%` — the 2nd-harmonic region of a C/E-octave bass fundamental; the notch frequency tracks the filter envelope (same octave shift as the LP).
+The default patch should use the supplied starting point: saw detunes `+12 / 0 / −12 cents`, one-octave-down sine sub at about `70%`, `500 Hz` LP cutoff, `40%` resonance, `50%` key tracking, filter-envelope attack `0`, decay about `300 ms`, sustain `0%` (the envelope sweeps the notch and cutoff up at note-on, then decays back to the knob position), amount `+30%`, quarter-note triangle LFO at `10–20%` cutoff depth, `80 ms` legato glide, `9 dB` drive, `120 Hz` crossover, and widening on the high band. The default notch is `220 Hz`, width `100%`, depth `100%` — the 2nd-harmonic region of a C/E-octave bass fundamental; the notch frequency tracks the filter envelope (same octave shift as the LP).
 
 Use no more than six flat editor sections so the Tracker patch editor remains legible:
 
