@@ -101,9 +101,10 @@ Use `float` throughout, explicit `.0f` constants, stateless parameter lambdas, a
 ### Voice model
 
 - Use a `CustomSynthVoice<ReeseSynthVoice, ReeseParamId>` voice with a default monophonic/legato behavior.
-- Keep one continuously running three-saw oscillator bank and one sine sub. Oscillator phase is not reset on note-on, including after release.
+- Keep one continuously running three-saw oscillator bank (Left, Center, Right) and one sine sub. Oscillator phase is not reset on note-on, including after release.
+- Left and Right are panned hard left/right; Center is center-panned and not detunable (Center Vol only). Left and Right share a symmetric detune knob (unison at 0, ±20 cents at 1) and a shared Sides Vol.
 - Glide the active pitch over `0–300 ms`; use the requested glide time for legato transitions.
-- Detune oscillators in cents (`−50…+50`) so their relative beat rate remains pitch-dependent.
+- Detune oscillators in cents so their relative beat rate remains pitch-dependent.
 - Apply a simple amp envelope with `1–5 ms` attack and `10–80 ms` release; this only gates amplitude and must not reset oscillator phase.
 
 ### Oscillators and filter
@@ -122,11 +123,11 @@ Use `float` throughout, explicit `.0f` constants, stateless parameter lambdas, a
 
 ### Default patch and UI
 
-The default patch should use the supplied starting point: saw detunes `+12 / 0 / −12 cents`, one-octave-down sine sub at about `70%`, `500 Hz` LP cutoff, `40%` resonance, `50%` key tracking, filter-envelope attack `0`, decay about `300 ms`, sustain `0%` (the envelope sweeps the comb spacing up at note-on, then decays back to the knob position), amount `+30%`, quarter-note triangle LFO at `10–20%` cutoff depth, `80 ms` legato glide, `9 dB` drive, `120 Hz` crossover, and widening on the high band.
+The default patch should use the supplied starting point: Left/Right spread ±12 cents, Center unison, one-octave-down sine sub at about `70%`, `500 Hz` LP cutoff, `40%` resonance, `50%` key tracking, filter-envelope attack `0`, decay about `300 ms`, sustain `0%` (the envelope sweeps the comb spacing up at note-on, then decays back to the knob position), amount `+30%`, quarter-note triangle LFO at `10–20%` cutoff depth, `80 ms` legato glide, `9 dB` drive, `120 Hz` crossover, and widening on the high band.
 
 Use no more than six flat editor sections so the Tracker patch editor remains legible:
 
-1. **Oscillator** — saw detunes, sub level, sub octave
+1. **Oscillator** — center vol, sides vol, detune, sub level, sub octave
 2. **Filter** — LP cutoff, resonance, key track
 3. **Filter Env** — attack, decay, sustain, amount
 4. **LFO** — rate, sync, shape, depth

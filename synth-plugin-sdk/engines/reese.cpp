@@ -30,9 +30,9 @@ namespace
 enum class ReeseParamId : int
 {
     // Oscillator
-    kDetune1 = 0,
-    kDetune2,
-    kDetune3,
+    kCenterVol = 0,
+    kSidesVol,
+    kDetune,
     kSubLevel,
     kSubOctave,
     // Filter
@@ -407,7 +407,9 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
 
         const float xoverG = fastTanPi(crossoverHz * invSr);
         xover1.set(xoverG, 1.4142f);
+        xover1R.set(xoverG, 1.4142f);
         xover2.set(xoverG, 1.4142f);
+        xover2R.set(xoverG, 1.4142f);
 
         const float ampAttackInc = invSr / std::max(ampAttackSec, 0.001f);
         const float ampDecayCoeff = timeToCoeff(ampDecaySec);
@@ -444,47 +446,65 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
             smoothLbcDelay += (targetLbcDelay - smoothLbcDelay) * smoothCoeff;
             smoothLbcFeedback += (lfpFeedback - smoothLbcFeedback) * smoothCoeff;
             filter2.set(fastTanPi(kSampleRate / smoothLbcDelay * invSr), 2.0f);
+            filter2R.set(fastTanPi(kSampleRate / smoothLbcDelay * invSr), 2.0f);
             filter1.set(smoothLbcDelay, smoothLbcFeedback);
+            filter1R.set(smoothLbcDelay, smoothLbcFeedback);
             velocityGain += (targetVelocity - velocityGain) * smoothCoeff;
             smoothVolume += (volumeMult - smoothVolume) * smoothCoeff;
             const float freq = noteToFreq(static_cast<note_t>(0), currentNote + pitchBendSemitones);
-            const float inc0 = std::min(freq * detune[0] * invSr, 0.45f);
-            const float inc1 = std::min(freq * detune[1] * invSr, 0.45f);
-            const float inc2 = std::min(freq * detune[2] * invSr, 0.45f);
+            // Shared symmetric spread: unison at 0, ±20 cents at 1.
+            const float spreadCents = detune * 20.0f;
+            const float incL = std::min(freq * fastPow2(-spreadCents * (1.0f / 1200.0f)) * invSr, 0.45f);
+            const float incC = std::min(freq * invSr, 0.45f);
+            const float incR = std::min(freq * fastPow2(spreadCents * (1.0f / 1200.0f)) * invSr, 0.45f);
             const float incSub = std::min(freq * subOctaveMult * invSr, 0.45f);
 
             // Oscillator phases free-run: never reset on note-on.
-            phase0 = wrapPhase(phase0 + inc0);
-            phase1 = wrapPhase(phase1 + inc1);
-            phase2 = wrapPhase(phase2 + inc2);
+            phaseL = wrapPhase(phaseL + incL);
+            phaseC = wrapPhase(phaseC + incC);
+            phaseR = wrapPhase(phaseR + incR);
             subPhase = wrapPhase(subPhase + incSub);
-            const float saws = (saw(phase0, inc0) + saw(phase1, inc1) + saw(phase2, inc2)) *
-                               (1.0f / 3.0f);
 
-            const float filtered = filter1.process(filter2.process(saws));
+            const float leftSaw = saw(phaseL, incL) * sidesVol;
+            const float centerSaw = saw(phaseC, incC) * centerVol;
+            const float rightSaw = saw(phaseR, incR) * sidesVol;
+            const float sawL = leftSaw + centerSaw;
+            const float sawR = rightSaw + centerSaw;
 
-            // Sub bypasses detune and filter.
-            const float pre = filtered + fastSine(subPhase) * subLevel;
+            const float filteredL = filter1.process(filter2.process(sawL));
+            const float filteredR = filter1R.process(filter2R.process(sawR));
+
+            // Sub is mono, bypasses detune and filter.
+            const float sub = fastSine(subPhase) * subLevel;
+            const float preL = filteredL + sub;
+            const float preR = filteredR + sub;
 
             // 2x oversampled shaper (linear-interpolated midpoint).
-            const float mid = 0.5f * (prevPre + pre);
-            const float shaped =
-              0.5f * (fastTanh(mid * driveGain) + fastTanh(pre * driveGain));
-            prevPre = pre;
-            toneState += (shaped - toneState) * toneCoeff;
-            const float mixed = pre + (toneState - pre) * dryWet;
+            const float midL = 0.5f * (prevPreL + preL);
+            const float midR = 0.5f * (prevPreR + preR);
+            const float shapedL = 0.5f * (fastTanh(midL * driveGain) + fastTanh(preL * driveGain));
+            const float shapedR = 0.5f * (fastTanh(midR * driveGain) + fastTanh(preR * driveGain));
+            prevPreL = preL;
+            prevPreR = preR;
+            toneStateL += (shapedL - toneStateL) * toneCoeff;
+            toneStateR += (shapedR - toneStateR) * toneCoeff;
+            const float mixedL = preL + (toneStateL - preL) * dryWet;
+            const float mixedR = preR + (toneStateR - preR) * dryWet;
 
             // LR4-style split: mono lows, widened highs.
-            const float low = xover2.process(xover1.process(mixed));
-            const float high = mixed - low;
+            const float lowL = xover2.process(xover1.process(mixedL));
+            const float lowR = xover2R.process(xover1R.process(mixedR));
+            const float low = 0.5f * (lowL + lowR);
+            const float highL = mixedL - lowL;
+            const float highR = mixedR - lowR;
             const int readIdx = (widthPos + kWidthBufSize - static_cast<int>(kWidthDelaySamples)) &
                                 (kWidthBufSize - 1);
             const float delayed = widthBuf[readIdx];
-            widthBuf[widthPos] = high;
+            widthBuf[widthPos] = highR;
             widthPos = (widthPos + 1) & (kWidthBufSize - 1);
 
-            float left = low + high;
-            float right = low + high * (1.0f - widening) + delayed * widening;
+            float left = low + highL;
+            float right = low + highR * (1.0f - widening) + delayed * widening;
 
             hpL += (left - hpL) * hpCoeff;
             hpR += (right - hpR) * hpCoeff;
@@ -522,43 +542,40 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
 
         // ---------------------------------------------------------------- Oscillator
         helper.addParam(
-          *ReeseParamId::kDetune1,
+          *ReeseParamId::kCenterVol,
           {
-            .displayName = "Saw 1 Detune",
-            .defaultValue = 12.0f,
-            .minValue = -50.0f,
-            .maxValue = 50.0f,
+            .displayName = "Center Vol",
+            .defaultValue = 0.66f,
+            .minValue = 0.0f,
+            .maxValue = 1.5f,
             .midiCC = *MidiCCs::kOscParam0,
-            .valueFormatter = createCentsFormatter(),
+            .valueFormatter = createPercentFormatter(),
           },
-          [](auto& voice, Patch::optional_paramvalue_t val)
-          { voice.detune[0] = fastPow2(*val * (1.0f / 1200.0f)); });
+          [](auto& voice, Patch::optional_paramvalue_t val) { voice.centerVol = *val; });
 
         helper.addParam(
-          *ReeseParamId::kDetune2,
+          *ReeseParamId::kSidesVol,
           {
-            .displayName = "Saw 2 Detune",
-            .defaultValue = 0.0f,
-            .minValue = -50.0f,
-            .maxValue = 50.0f,
+            .displayName = "Sides Vol",
+            .defaultValue = 0.66f,
+            .minValue = 0.0f,
+            .maxValue = 1.5f,
             .midiCC = *MidiCCs::kOscParam0 + 1,
-            .valueFormatter = createCentsFormatter(),
+            .valueFormatter = createPercentFormatter(),
           },
-          [](auto& voice, Patch::optional_paramvalue_t val)
-          { voice.detune[1] = fastPow2(*val * (1.0f / 1200.0f)); });
+          [](auto& voice, Patch::optional_paramvalue_t val) { voice.sidesVol = *val; });
 
         helper.addParam(
-          *ReeseParamId::kDetune3,
+          *ReeseParamId::kDetune,
           {
-            .displayName = "Saw 3 Detune",
-            .defaultValue = -12.0f,
-            .minValue = -50.0f,
-            .maxValue = 50.0f,
+            .displayName = "Detune",
+            .defaultValue = 0.6f,
+            .minValue = 0.0f,
+            .maxValue = 1.0f,
             .midiCC = *MidiCCs::kOscParam0 + 2,
-            .valueFormatter = createCentsFormatter(),
+            .valueFormatter = createPercentFormatter(),
           },
-          [](auto& voice, Patch::optional_paramvalue_t val)
-          { voice.detune[2] = fastPow2(*val * (1.0f / 1200.0f)); });
+          [](auto& voice, Patch::optional_paramvalue_t val) { voice.detune = *val; });
 
         helper.addParam(
           *ReeseParamId::kSubLevel,
@@ -906,9 +923,9 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
                 .subsections = {
                   {
                     .name = "Saws",
-                    .elements = { param(ReeseParamId::kDetune1),
-                                  param(ReeseParamId::kDetune2),
-                                  param(ReeseParamId::kDetune3) },
+                    .elements = { param(ReeseParamId::kCenterVol),
+                                  param(ReeseParamId::kSidesVol),
+                                  param(ReeseParamId::kDetune) },
                   },
                   {
                     .name = "Sub",
@@ -992,9 +1009,9 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
               {
                 .name = "Oscillator",
                 .shortName = "Osc",
-                .elements = { param(ReeseParamId::kDetune1),
-                              param(ReeseParamId::kDetune2),
-                              param(ReeseParamId::kDetune3),
+                .elements = { param(ReeseParamId::kCenterVol),
+                              param(ReeseParamId::kSidesVol),
+                              param(ReeseParamId::kDetune),
                               param(ReeseParamId::kSubLevel),
                               param(ReeseParamId::kSubOctave) },
               },
@@ -1074,10 +1091,9 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
             macros[3] = Patch::Metadata::Macro{
                 .displayName = "Detune",
                 .modifiers = {
-                  { *ReeseParamId::kDetune1, 1.0f },
-                  { *ReeseParamId::kDetune3, -1.0f },
+                  { *ReeseParamId::kDetune, 1.0f },
                 },
-                .bipolar = true,
+                .bipolar = false,
             };
             macros[4] = Patch::Metadata::Macro{
                 .displayName = "Sub",
@@ -1109,7 +1125,9 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
     }
 
     // Oscillator
-    float detune[3] = { 1.0069f, 1.0f, 0.9931f };
+    float centerVol = 0.66f;
+    float sidesVol = 0.66f;
+    float detune = 0.6f;
     float subLevel = 0.7f;
     float subOctaveMult = 0.5f;
 
@@ -1158,18 +1176,24 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
     float smoothLbcDelay = 88.0f;
     float smoothLbcFeedback = 0.5f;
 
-    float phase0 = 0.0f;
-    float phase1 = 0.33f;
-    float phase2 = 0.67f;
+    float phaseL = 0.0f;
+    float phaseC = 0.33f;
+    float phaseR = 0.67f;
     float subPhase = 0.0f;
     float lfoPhase = 0.0f;
 
     LbcFilter filter1;
+    LbcFilter filter1R;
     Svf2 filter2;
+    Svf2 filter2R;
     Svf2 xover1;
+    Svf2 xover1R;
     Svf2 xover2;
-    float prevPre = 0.0f;
-    float toneState = 0.0f;
+    Svf2 xover2R;
+    float prevPreL = 0.0f;
+    float prevPreR = 0.0f;
+    float toneStateL = 0.0f;
+    float toneStateR = 0.0f;
     float hpL = 0.0f;
     float hpR = 0.0f;
     std::array<float, kWidthBufSize> widthBuf{};
