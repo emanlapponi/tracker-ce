@@ -1,8 +1,8 @@
 /**
  * REESE — Reese Bass synth plugin (.psyn)
  *
- * Free-running band-limited saws -> band-reject notch (freq, width, depth) ->
- * 24 dB/oct LP (key track, bipolar filter env, tempo-syncable LFO) -> 2x oversampled
+ * Free-running band-limited saws -> 24 dB/oct LP (key track, bipolar filter env,
+ * tempo-syncable LFO) -> 2x oversampled
  * tanh shaper (with bypass sub) -> LR4 crossover (mono lows, widened highs) ->
  * output high-pass + soft limiter.
  *
@@ -27,7 +27,6 @@ namespace
 {
 
 // Keep existing IDs stable for saved patches; editor order is defined in the layouts.
-// IDs 28-30: comb Mix/Interval/Shift removed; reused for the notch filter.
 enum class ReeseParamId : int
 {
     // Oscillator
@@ -64,9 +63,6 @@ enum class ReeseParamId : int
     kPlayMode,
     kGlide,
     kVolume,
-    kNotchFreq,
-    kNotchWidth,
-    kNotchResonance,
 };
 
 enum class AdsrStage : uint8_t
@@ -161,52 +157,6 @@ struct Svf2
     }
 };
 
-/// Band-reject biquad; width 0 narrow (Q=10), 1 wide (Q=0.7).
-struct Notch2
-{
-    float b0 = 1.0f;
-    float b1 = 0.0f;
-    float b2 = 0.0f;
-    float a1 = 0.0f;
-    float a2 = 0.0f;
-    float z1 = 0.0f;
-    float z2 = 0.0f;
-    bool active = false;
-
-    void set(float cycles, float width)
-    {
-        active = cycles < 0.44f;
-        if (!active)
-        {
-            z1 = 0.0f;
-            z2 = 0.0f;
-            return;
-        }
-        const float sinW = fastSine(cycles);
-        const float cosW = fastSine(cycles + 0.25f);
-        const float q = 10.0f - 9.3f * std::clamp(width, 0.0f, 1.0f);
-        const float alpha = sinW / (2.0f * q);
-        const float invA0 = 1.0f / (1.0f + alpha);
-        b0 = invA0;
-        b1 = -2.0f * cosW * invA0;
-        b2 = invA0;
-        a1 = b1;
-        a2 = (1.0f - alpha) * invA0;
-    }
-
-    float process(float in)
-    {
-        if (!active)
-        {
-            return in;
-        }
-        const float out = b0 * in + z1;
-        z1 = b1 * in - a1 * out + z2;
-        z2 = b2 * in - a2 * out;
-        return out;
-    }
-};
-
 struct Envelope
 {
     AdsrStage stage = AdsrStage::kIdle;
@@ -285,7 +235,6 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
         voice.subLevel = 1.0f;
         voice.subOctaveMult = 1.0f;
         voice.cutoff = 20.0f;
-        voice.notchResonance = 0.0f;
         voice.filterAmount = 0.0f;
         voice.keyTrack = 0.0f;
         voice.lfoDepth = 0.0f;
@@ -325,36 +274,17 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
         reference.renderVoiceAudio(ctx, out);
         const float unchanged = left.front();
         swept.cutoff = 12000.0f;
-        swept.notchFreq = 8000.0f;
         swept.resonance = 1.0f;
         swept.renderVoiceAudio(ctx, out);
         check(std::fabs(left.front() - unchanged) < 0.002f,
               "filter knob jump is smoothed at the next block boundary");
 
-        auto notchEnergy = [](float width, float depth, float frequency)
-        {
-            Notch2 filter;
-            filter.set(220.0f / kSampleRate, width);
-            float energy = 0.0f;
-            for (int i = 0; i < 16384; ++i)
-            {
-                const float input = fastSine(static_cast<float>(i) * frequency / kSampleRate);
-                const float output = input + (filter.process(input) - input) * depth;
-                if (i >= 8192) energy += output * output;
-            }
-            return energy;
-        };
-        check(notchEnergy(0.0f, 1.0f, 220.0f) < notchEnergy(0.0f, 0.0f, 220.0f) * 0.001f,
-              "full-depth notch rejects its center frequency");
-        check(notchEnergy(1.0f, 1.0f, 250.0f) < notchEnergy(0.0f, 1.0f, 250.0f) * 0.25f,
-              "wider notch rejects more neighboring frequencies");
         check(std::fabs(saw(0.00001f, 0.01f) - saw(0.99999f, 0.01f)) < 0.01f,
               "band-limited saw has no hard wrap discontinuity");
 
         ReeseSynthVoice ringing;
         ringing.cutoff = 1000.0f;
         ringing.resonance = 1.0f;
-        ringing.notchResonance = 0.0f;
         ringing.subLevel = 0.0f;
         ringing.filterAmount = 0.0f;
         ringing.lfoDepth = 0.0f;
@@ -365,11 +295,9 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
         for (int block = 0; block < 500; ++block)
         {
             ringing.cutoff = (block & 1) ? 12000.0f : 40.0f;
-            ringing.notchFreq = (block & 1) ? 40.0f : 12000.0f;
             ringing.renderVoiceAudio(ctx, out);
             for (float sample : left) finite &= std::isfinite(sample) && std::fabs(sample) <= 1.0f;
             finite &= std::isfinite(ringing.filter1.ic1) && std::fabs(ringing.filter1.ic1) < 20.0f;
-            finite &= std::isfinite(ringing.notch.z2) && std::fabs(ringing.notch.z2) < 20.0f;
         }
         check(finite, "extreme held-note filter sweeps remain finite and bounded");
 
@@ -437,9 +365,6 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
         const float smoothCoeff = timeToCoeff(0.003f);
         // Same static Q as the plain filter: k = 2 - 1.95r (less resonance, warmer).
         const float lpDamping = 2.0f - 1.95f * std::clamp(resonance, 0.0f, 1.0f);
-        // Same static Q as the plain filter, re-normalized for the band-reject.
-        const float notchWidthDamping = std::clamp(notchWidth, 0.0f, 1.0f);
-        const float notchDepth = std::clamp(notchResonance, 0.0f, 1.0f);
 
         const float xoverG = fastTanPi(crossoverHz * invSr);
         xover1.set(xoverG, 1.4142f);
@@ -475,20 +400,14 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
                 const float cutoffHz = std::clamp(
                   cutoff * fastPow2(keyOctaves + envOctaves + lfoDepth * lfoValue * 2.0f),
                   20.0f, 12000.0f);
-                const float notchHz = std::clamp(notchFreq * fastPow2(envOctaves), 20.0f, 12000.0f);
                 targetLpG = fastTanPi(cutoffHz * invSr);
-                targetNotchCycles = notchHz * invSr;
             }
             smoothLpG += (targetLpG - smoothLpG) * smoothCoeff;
-            smoothNotchCycles += (targetNotchCycles - smoothNotchCycles) * smoothCoeff;
             smoothLpDamping += (lpDamping - smoothLpDamping) * smoothCoeff;
-            smoothNotchWidth += (notchWidthDamping - smoothNotchWidth) * smoothCoeff;
-            smoothNotchDepth += (notchDepth - smoothNotchDepth) * smoothCoeff;
             velocityGain += (targetVelocity - velocityGain) * smoothCoeff;
             smoothVolume += (volumeMult - smoothVolume) * smoothCoeff;
             filter1.set(smoothLpG, smoothLpDamping);
             filter2.set(smoothLpG, 1.4142f);
-            notch.set(smoothNotchCycles, smoothNotchWidth);
 
             const float freq = noteToFreq(static_cast<note_t>(0), currentNote + pitchBendSemitones);
             const float inc0 = std::min(freq * detune[0] * invSr, 0.45f);
@@ -504,10 +423,7 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
             const float saws = (saw(phase0, inc0) + saw(phase1, inc1) + saw(phase2, inc2)) *
                                (1.0f / 3.0f);
 
-            // Notch -> depth mix -> LP.
-            const float notched = notch.process(saws);
-            const float notchedDepth = saws + (notched - saws) * smoothNotchDepth;
-            const float filtered = filter2.process(filter1.process(notchedDepth));
+            const float filtered = filter2.process(filter1.process(saws));
 
             // Sub bypasses detune and filter.
             const float pre = filtered + fastSine(subPhase) * subLevel;
@@ -657,40 +573,6 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
             .valueFormatter = createPercentFormatter(),
           },
           [](auto& voice, Patch::optional_paramvalue_t val) { voice.resonance = *val; });
-
-        helper.addParam(
-          *ReeseParamId::kNotchFreq,
-          {
-            .displayName = "Notch Freq",
-            .defaultValue = 220.0f,
-            .minValue = 40.0f,
-            .maxValue = 12000.0f,
-            .editCurve = Patch::Metadata::Param::Curve::kExponential,
-            .valueFormatter = createFrequencyFormatter(),
-          },
-          [](auto& voice, Patch::optional_paramvalue_t val) { voice.notchFreq = *val; });
-
-        helper.addParam(
-          *ReeseParamId::kNotchWidth,
-          {
-            .displayName = "Notch Width",
-            .defaultValue = 1.0f,
-            .minValue = 0.0f,
-            .maxValue = 1.0f,
-            .valueFormatter = createPercentFormatter(),
-          },
-          [](auto& voice, Patch::optional_paramvalue_t val) { voice.notchWidth = *val; });
-
-        helper.addParam(
-          *ReeseParamId::kNotchResonance,
-          {
-            .displayName = "Notch Resonance",
-            .defaultValue = 1.0f,
-            .minValue = 0.0f,
-            .maxValue = 1.0f,
-            .valueFormatter = createPercentFormatter(),
-          },
-          [](auto& voice, Patch::optional_paramvalue_t val) { voice.notchResonance = *val; });
 
         helper.addParam(
           *ReeseParamId::kKeyTrack,
@@ -1002,12 +884,6 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
                 .shortName = "Filter",
                 .subsections = {
                   {
-                    .name = "Notch",
-                    .elements = { param(ReeseParamId::kNotchFreq),
-                                  param(ReeseParamId::kNotchWidth),
-                                  param(ReeseParamId::kNotchResonance) },
-                  },
-                  {
                     .name = "Low-pass",
                     .elements = { param(ReeseParamId::kCutoff),
                                   param(ReeseParamId::kResonance),
@@ -1087,10 +963,7 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
               {
                 .name = "Filter",
                 .shortName = "Filter",
-                .elements = { param(ReeseParamId::kNotchFreq),
-                              param(ReeseParamId::kNotchWidth),
-                              param(ReeseParamId::kNotchResonance),
-                              param(ReeseParamId::kCutoff),
+                .elements = { param(ReeseParamId::kCutoff),
                               param(ReeseParamId::kResonance),
                               param(ReeseParamId::kKeyTrack) },
               },
@@ -1203,9 +1076,6 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
     float subOctaveMult = 0.5f;
 
     // Filter
-    float notchFreq = 220.0f;
-    float notchWidth = 1.0f;
-    float notchResonance = 1.0f;
     float cutoff = 500.0f;
     float resonance = 0.4f;
     float keyTrack = 0.5f;
@@ -1247,12 +1117,8 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
     float targetVelocity = 1.0f;
     float smoothVolume = 1.0f;
     float targetLpG = 0.0356f;
-    float targetNotchCycles = 220.0f / kSampleRate;
     float smoothLpG = 0.0356f;
-    float smoothNotchCycles = 220.0f / kSampleRate;
     float smoothLpDamping = 1.4142f;
-    float smoothNotchWidth = 1.0f;
-    float smoothNotchDepth = 1.0f;
 
     float phase0 = 0.0f;
     float phase1 = 0.33f;
@@ -1262,7 +1128,6 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
 
     Svf2 filter1;
     Svf2 filter2;
-    Notch2 notch;
     Svf2 xover1;
     Svf2 xover2;
     float prevPre = 0.0f;
