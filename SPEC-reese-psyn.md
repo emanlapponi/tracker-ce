@@ -102,7 +102,7 @@ Use `float` throughout, explicit `.0f` constants, stateless parameter lambdas, a
 
 - Use a `CustomSynthVoice<ReeseSynthVoice, ReeseParamId>` voice with a default monophonic/legato behavior.
 - Keep one continuously running three-saw oscillator bank (Left, Center, Right) and one sine sub. Oscillator phase is not reset on note-on, including after release.
-- Left and Right are panned hard left/right; Center is center-panned and not detunable (Center Vol only). Left and Right share a symmetric detune knob (unison at 0, ±20 cents at 1) and a shared Sides Vol.
+- Left and Right are panned hard left/right; Center is center-panned and not detunable (Center Vol only). Left and Right share a symmetric detune knob (unison at 0, ±12 cents at 0.6, ±33 cents at 1 — a quadratic curve that spreads harder as the knob climbs) and a shared Sides Vol.
 - Glide the active pitch over `0–300 ms`; use the requested glide time for legato transitions.
 - Detune oscillators in cents so their relative beat rate remains pitch-dependent.
 - Apply a simple amp envelope with `1–5 ms` attack and `10–80 ms` release; this only gates amplitude and must not reset oscillator phase.

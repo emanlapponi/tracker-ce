@@ -452,8 +452,8 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
             velocityGain += (targetVelocity - velocityGain) * smoothCoeff;
             smoothVolume += (volumeMult - smoothVolume) * smoothCoeff;
             const float freq = noteToFreq(static_cast<note_t>(0), currentNote + pitchBendSemitones);
-            // Shared symmetric spread: unison at 0, ±20 cents at 1.
-            const float spreadCents = detune * 20.0f;
+            // Shared symmetric spread: unison at 0, ±12 cents at 0.6, ±33 cents at 1.
+            const float spreadCents = detune * detune * 33.3f;
             const float incL = std::min(freq * fastPow2(-spreadCents * (1.0f / 1200.0f)) * invSr, 0.45f);
             const float incC = std::min(freq * invSr, 0.45f);
             const float incR = std::min(freq * fastPow2(spreadCents * (1.0f / 1200.0f)) * invSr, 0.45f);
