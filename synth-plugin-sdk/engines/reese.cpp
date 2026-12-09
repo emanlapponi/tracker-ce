@@ -1,8 +1,8 @@
 /**
  * REESE — Reese Bass synth plugin (.psyn)
  *
- * Free-running band-limited saws -> lowpass-feedback comb filter (key track,
- * bipolar filter env, tempo-syncable LFO) -> 2x oversampled
+ * Free-running band-limited saws -> smooth LP (rolloff) + lowpass-feedback
+ * comb filter (honk) -> 2x oversampled
  * tanh shaper (with bypass sub) -> LR4 crossover (mono lows, widened highs) ->
  * output high-pass + soft limiter.
  *
@@ -131,9 +131,10 @@ inline float timeToCoeff(float timeSec)
 }
 
 /// Lowpass-feedback comb filter (Freeverb-style): a delay line with a unity-gain one-pole
-/// lowpass in the feedback path. The delay rings at the cutoff frequency, so the resonance
-/// peak sits at the cutoff knob position; resonance drives the feedback coefficient and
-/// the damping coefficient rolls the resonance off with frequency.
+/// lowpass in the feedback path. The delay rings at the cutoff frequency, so the honk peak
+/// sits at the cutoff knob position; resonance drives the feedback coefficient and the
+/// damping coefficient rolls the resonance off with frequency. Sits after the smooth
+/// lowpass so the comb adds the honk on top of a clean rolloff.
 struct LbcFilter
 {
     static constexpr int kBufSize = 2048;
@@ -442,6 +443,7 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
             }
             smoothLbcDelay += (targetLbcDelay - smoothLbcDelay) * smoothCoeff;
             smoothLbcFeedback += (lfpFeedback - smoothLbcFeedback) * smoothCoeff;
+            filter2.set(fastTanPi(kSampleRate / smoothLbcDelay * invSr), 2.0f);
             filter1.set(smoothLbcDelay, smoothLbcFeedback);
             velocityGain += (targetVelocity - velocityGain) * smoothCoeff;
             smoothVolume += (volumeMult - smoothVolume) * smoothCoeff;
@@ -459,7 +461,7 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
             const float saws = (saw(phase0, inc0) + saw(phase1, inc1) + saw(phase2, inc2)) *
                                (1.0f / 3.0f);
 
-            const float filtered = filter1.process(saws);
+            const float filtered = filter1.process(filter2.process(saws));
 
             // Sub bypasses detune and filter.
             const float pre = filtered + fastSine(subPhase) * subLevel;
@@ -1163,6 +1165,7 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
     float lfoPhase = 0.0f;
 
     LbcFilter filter1;
+    Svf2 filter2;
     Svf2 xover1;
     Svf2 xover2;
     float prevPre = 0.0f;

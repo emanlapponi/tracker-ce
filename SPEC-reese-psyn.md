@@ -109,7 +109,7 @@ Use `float` throughout, explicit `.0f` constants, stateless parameter lambdas, a
 ### Oscillators and filter
 
 - Generate three band-limited saws with PolyBLEP or an equally simple band-limiting technique already suitable for the M7 FPU.
-- Use a lowpass-feedback comb filter (Freeverb-style): a delay line with a unity-gain one-pole lowpass in the feedback path. The comb delay rings at the cutoff frequency, so the resonance peak sits at the cutoff knob position (`40 Hz–10 kHz`); resonance drives the feedback coefficient (honk amount) and the damping coefficient rolls the resonance off with frequency. Key tracking and a bipolar filter-envelope amount still drive the cutoff.
+- Use a smooth 2-stage state-variable lowpass for the rolloff, followed by a lowpass-feedback comb filter (Freeverb-style) for the honk: a delay line with a unity-gain one-pole lowpass in the feedback path. The comb delay rings at the cutoff frequency, so the honk peak sits at the cutoff knob position (`40 Hz–10 kHz`); resonance drives the feedback coefficient (honk amount) and the damping coefficient rolls the resonance off with frequency. Key tracking and a bipolar filter-envelope amount still drive the cutoff.
 - Implement a separate filter ADSR with attack, decay, and sustain; its output modulates the LP cutoff before the waveshaper.
 - Use one tempo-synced triangle LFO for optional cutoff modulation. Compute its rate from `InstrumentVoiceContext::tempo`.
 
