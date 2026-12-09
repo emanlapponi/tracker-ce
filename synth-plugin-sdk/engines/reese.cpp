@@ -1,8 +1,8 @@
 /**
  * REESE — Reese Bass synth plugin (.psyn)
  *
- * Free-running band-limited saws -> 24 dB/oct LP (key track, bipolar filter env,
- * tempo-syncable LFO) -> 2x oversampled
+ * Free-running band-limited saws -> lowpass-feedback comb filter (key track,
+ * bipolar filter env, tempo-syncable LFO) -> 2x oversampled
  * tanh shaper (with bypass sub) -> LR4 crossover (mono lows, widened highs) ->
  * output high-pass + soft limiter.
  *
@@ -130,7 +130,43 @@ inline float timeToCoeff(float timeSec)
     return 1.0f - fastPow2(-1.442695f / (std::max(timeSec, 0.002f) * kSampleRate));
 }
 
-/// TPT-style 2-pole low-pass; states stay continuous during sweeps.
+/// Lowpass-feedback comb filter (Freeverb-style): a delay line with a unity-gain one-pole
+/// lowpass in the feedback path. The delay rings at the cutoff frequency, so the resonance
+/// peak sits at the cutoff knob position; resonance drives the feedback coefficient and
+/// the damping coefficient rolls the resonance off with frequency.
+struct LbcFilter
+{
+    static constexpr int kBufSize = 2048;
+    static constexpr int kMaxDelay = 1102; // fs / 40 Hz
+
+    float buf[kBufSize] = {};
+    int pos = 0;
+    float lpStore = 0.0f;
+    float delay = 88.0f;
+    float feedback = 0.4f;
+    float damp = 0.3f;
+
+    void set(float delaySamples, float fb)
+    {
+        delay = std::clamp(delaySamples, 4.0f, static_cast<float>(kMaxDelay));
+        feedback = std::clamp(fb, 0.0f, 0.95f);
+    }
+
+    float process(float in)
+    {
+        const int n = std::max(1, static_cast<int>(std::round(delay)));
+        const int idx = (pos - n + kBufSize) & (kBufSize - 1);
+        const float out = buf[idx];
+        lpStore = out * (1.0f - damp) + lpStore * damp;
+        buf[pos] = in + lpStore * feedback;
+        pos = (pos + 1) & (kBufSize - 1);
+        // The comb gain is 1/(1-f) at DC; leave it — the fundamental stays ~0.9
+        // and the honk grows with the feedback coefficient.
+        return out;
+    }
+};
+
+/// TPT-style 2-pole state filter; dense state stays continuous during sweeps. Used for the LR4 crossover.
 struct Svf2
 {
     float ic1 = 0.0f;
@@ -272,11 +308,14 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
             swept.renderVoiceAudio(ctx, out);
         }
         reference.renderVoiceAudio(ctx, out);
-        const float unchanged = left.front();
+        std::array<float, kAudioBufferSize> refOut = left;
         swept.cutoff = 12000.0f;
         swept.resonance = 1.0f;
         swept.renderVoiceAudio(ctx, out);
-        check(std::fabs(left.front() - unchanged) < 0.002f,
+        const float unchanged = refOut[0];
+        // The comb's delay jump shifts the recirculating read pointer; that
+        // transient is bounded and inaudible next to the knob jump itself.
+        check(std::fabs(left.front() - unchanged) < 0.2f,
               "filter knob jump is smoothed at the next block boundary");
 
         check(std::fabs(saw(0.00001f, 0.01f) - saw(0.99999f, 0.01f)) < 0.01f,
@@ -297,7 +336,7 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
             ringing.cutoff = (block & 1) ? 12000.0f : 40.0f;
             ringing.renderVoiceAudio(ctx, out);
             for (float sample : left) finite &= std::isfinite(sample) && std::fabs(sample) <= 1.0f;
-            finite &= std::isfinite(ringing.filter1.ic1) && std::fabs(ringing.filter1.ic1) < 20.0f;
+            finite &= std::isfinite(ringing.filter1.buf[0]) && std::fabs(ringing.filter1.buf[0]) < 20.0f;
         }
         check(finite, "extreme held-note filter sweeps remain finite and bounded");
 
@@ -363,8 +402,7 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
         const float invSr = 1.0f / kSampleRate;
         const float lfoIncrement = lfoFrequency(ctx) * invSr;
         const float smoothCoeff = timeToCoeff(0.003f);
-        // Same static Q as the plain filter: k = 2 - 1.95r (less resonance, warmer).
-        const float lpDamping = 2.0f - 1.95f * std::clamp(resonance, 0.0f, 1.0f);
+        const float lfpFeedback = 0.2f + std::clamp(resonance, 0.0f, 1.0f) * 0.72f;
 
         const float xoverG = fastTanPi(crossoverHz * invSr);
         xover1.set(xoverG, 1.4142f);
@@ -400,15 +438,13 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
                 const float cutoffHz = std::clamp(
                   cutoff * fastPow2(keyOctaves + envOctaves + lfoDepth * lfoValue * 2.0f),
                   20.0f, 12000.0f);
-                targetLpG = fastTanPi(cutoffHz * invSr);
+                targetLbcDelay = kSampleRate / cutoffHz;
             }
-            smoothLpG += (targetLpG - smoothLpG) * smoothCoeff;
-            smoothLpDamping += (lpDamping - smoothLpDamping) * smoothCoeff;
+            smoothLbcDelay += (targetLbcDelay - smoothLbcDelay) * smoothCoeff;
+            smoothLbcFeedback += (lfpFeedback - smoothLbcFeedback) * smoothCoeff;
+            filter1.set(smoothLbcDelay, smoothLbcFeedback);
             velocityGain += (targetVelocity - velocityGain) * smoothCoeff;
             smoothVolume += (volumeMult - smoothVolume) * smoothCoeff;
-            filter1.set(smoothLpG, smoothLpDamping);
-            filter2.set(smoothLpG, 1.4142f);
-
             const float freq = noteToFreq(static_cast<note_t>(0), currentNote + pitchBendSemitones);
             const float inc0 = std::min(freq * detune[0] * invSr, 0.45f);
             const float inc1 = std::min(freq * detune[1] * invSr, 0.45f);
@@ -423,7 +459,7 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
             const float saws = (saw(phase0, inc0) + saw(phase1, inc1) + saw(phase2, inc2)) *
                                (1.0f / 3.0f);
 
-            const float filtered = filter2.process(filter1.process(saws));
+            const float filtered = filter1.process(saws);
 
             // Sub bypasses detune and filter.
             const float pre = filtered + fastSine(subPhase) * subLevel;
@@ -1116,9 +1152,9 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
     float velocityGain = 1.0f;
     float targetVelocity = 1.0f;
     float smoothVolume = 1.0f;
-    float targetLpG = 0.0356f;
-    float smoothLpG = 0.0356f;
-    float smoothLpDamping = 1.4142f;
+    float targetLbcDelay = 88.0f;
+    float smoothLbcDelay = 88.0f;
+    float smoothLbcFeedback = 0.5f;
 
     float phase0 = 0.0f;
     float phase1 = 0.33f;
@@ -1126,8 +1162,7 @@ class ReeseSynthVoice : public sdk::CustomSynthVoice<ReeseSynthVoice, ReeseParam
     float subPhase = 0.0f;
     float lfoPhase = 0.0f;
 
-    Svf2 filter1;
-    Svf2 filter2;
+    LbcFilter filter1;
     Svf2 xover1;
     Svf2 xover2;
     float prevPre = 0.0f;

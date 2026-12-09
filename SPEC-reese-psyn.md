@@ -109,7 +109,7 @@ Use `float` throughout, explicit `.0f` constants, stateless parameter lambdas, a
 ### Oscillators and filter
 
 - Generate three band-limited saws with PolyBLEP or an equally simple band-limiting technique already suitable for the M7 FPU.
-- Use a four-pole state-variable low-pass (`24 dB/oct`) with cutoff approximately `40 Hz–10 kHz`, moderate resonance, key tracking, and a bipolar filter-envelope amount.
+- Use a lowpass-feedback comb filter (Freeverb-style): a delay line with a unity-gain one-pole lowpass in the feedback path. The comb delay rings at the cutoff frequency, so the resonance peak sits at the cutoff knob position (`40 Hz–10 kHz`); resonance drives the feedback coefficient (honk amount) and the damping coefficient rolls the resonance off with frequency. Key tracking and a bipolar filter-envelope amount still drive the cutoff.
 - Implement a separate filter ADSR with attack, decay, and sustain; its output modulates the LP cutoff before the waveshaper.
 - Use one tempo-synced triangle LFO for optional cutoff modulation. Compute its rate from `InstrumentVoiceContext::tempo`.
 
@@ -122,7 +122,7 @@ Use `float` throughout, explicit `.0f` constants, stateless parameter lambdas, a
 
 ### Default patch and UI
 
-The default patch should use the supplied starting point: saw detunes `+12 / 0 / −12 cents`, one-octave-down sine sub at about `70%`, `500 Hz` LP cutoff, `40%` resonance, `50%` key tracking, filter-envelope attack `0`, decay about `300 ms`, sustain `0%` (the envelope sweeps the cutoff up at note-on, then decays back to the knob position), amount `+30%`, quarter-note triangle LFO at `10–20%` cutoff depth, `80 ms` legato glide, `9 dB` drive, `120 Hz` crossover, and widening on the high band.
+The default patch should use the supplied starting point: saw detunes `+12 / 0 / −12 cents`, one-octave-down sine sub at about `70%`, `500 Hz` LP cutoff, `40%` resonance, `50%` key tracking, filter-envelope attack `0`, decay about `300 ms`, sustain `0%` (the envelope sweeps the comb spacing up at note-on, then decays back to the knob position), amount `+30%`, quarter-note triangle LFO at `10–20%` cutoff depth, `80 ms` legato glide, `9 dB` drive, `120 Hz` crossover, and widening on the high band.
 
 Use no more than six flat editor sections so the Tracker patch editor remains legible:
 
