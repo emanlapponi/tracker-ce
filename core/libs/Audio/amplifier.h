@@ -51,6 +51,8 @@ class AudioAmplifier : public AudioStream
         previousMultiplier = multiplier;
         multiplier = gain * kUnityGain;
     }
+    float gain() const { return multiplier / kUnityGain; }
+    float previousGain() const { return previousMultiplier / kUnityGain; }
 
   private:
     int32_t multiplier;

@@ -23,7 +23,7 @@ MINI_POSTFIX     ?= $(EDITION_NAME)_$(MINI_VER_MAJOR).$(MINI_VER_MINOR).$(MINI_V
 
 .DEFAULT_GOAL := all
 
-.PHONY: all original plus mini ptfx psyn clean version bump-patch bump-minor
+.PHONY: all original plus mini ptfx psyn clean version bump-patch bump-minor route-test
 
 all: original plus mini psyn
 
@@ -124,6 +124,17 @@ clean:
 	$(MAKE) -C "$(IMX_DIR)" clean PRODUCT=MINI
 	$(MAKE) -C "$(ROOT_DIR)/synth-plugin-sdk" clean
 	rm -rf "$(OUT_DIR)" "$(ROOT_DIR)/editor-fx-sdk/build"
+
+# Host-side self-check for the bus route bit rules (no firmware, no deps)
+# Tests the pure bit rules in bus_route.h (which sources are valid for which parts).
+# Does NOT test the audio-thread routing logic in synth_PolySynth.cpp, gain ramping in
+# mtAudioEngine.cpp, or edge cases like routing changes during playback. Those require
+# hardware testing or integration tests with a mock PolySynth.
+route-test:
+	@mkdir -p "$(OUT_DIR)"
+	c++ -std=c++17 -Wall -Wextra -Werror -O2 -o "$(OUT_DIR)/bus_route_check" "$(CORE_DIR)/libs/Audio/bus_route_check.cpp"
+	"$(OUT_DIR)/bus_route_check"
+	@echo "-> bus_route_check: OK"
 
 version:
 	@echo "Edition      : $(EDITION_NAME) (Build $(BUILD_TAG))"

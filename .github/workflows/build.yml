@@ -68,6 +68,9 @@ jobs:
           fi
           make all $POSTFIX_ARGS 2>&1 | tee build_output.log
 
+      - name: Run bus routing self-check
+        run: make route-test
+
       - name: Build reference .ptfx Sample Editor plugins
         run: |
           make ptfx
