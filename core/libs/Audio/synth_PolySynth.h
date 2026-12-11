@@ -4,6 +4,7 @@
 #include "amplifier.h"
 #include "bus_route.h"
 #include <array>
+#include <atomic>
 
 class Synth;
 
@@ -26,6 +27,12 @@ class PolySynth : public AudioStream
     // Recomputed from live params on purpose: audioEngine::update() calls this before
     // update_all() so the direct-mix mute lands in the same block as the bus sum.
     uint16_t computeRoutedSources() const;
+    bool canRenderParts() const
+    {
+        return !isBlocked &&
+               (AudioStream::renderMode ||
+                overloadCooldownBlocks.load(std::memory_order_relaxed) == 0);
+    }
 
     static constexpr int kSend1Offset = 2 * kSynthParts;
     static constexpr int kSend2Offset = 3 * kSynthParts;
@@ -41,6 +48,6 @@ class PolySynth : public AudioStream
     const PanningAmplifiers* panningAmplifiers = nullptr;
     bool isBlocked = true;
     float gainDB[kSynthParts] = {};
-    uint8_t overloadCooldownBlocks = 0;
+    std::atomic<uint8_t> overloadCooldownBlocks = 0;
     audio_block_t* inputQueue[2 * kTrackInputs];
 };

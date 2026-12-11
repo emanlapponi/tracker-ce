@@ -66,5 +66,15 @@ int main()
         assert(r.sources[kBusSidechain] == 0);
     }
 
+    // A block ramp starts at the old gain and approaches (but does not reach) the target.
+    {
+        constexpr int sampleCount = 128;
+        const float step = gainStep(0.0f, 1.0f, sampleCount);
+        assert(0.0f + step * 0 == 0.0f);
+        assert(0.0f + step * (sampleCount - 1) > 0.99f);
+        assert(0.0f + step * (sampleCount - 1) < 1.0f);
+        assert(1.0f + gainStep(1.0f, 1.0f, sampleCount) * (sampleCount - 1) == 1.0f);
+    }
+
     return 0;
 }

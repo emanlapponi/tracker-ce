@@ -44,6 +44,10 @@ $(BUILD_DIR)/CHIP.elf: $(SDK_DIR)/engines/chip.cpp $(SDK_DIR)/include/psyn/psyn_
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $< $(LDFLAGS) -o $@
 
+$(BUILD_DIR)/OXIDE.elf: $(SDK_DIR)/engines/oxide.cpp $(SDK_DIR)/include/psyn/psyn_plugin.h $(SDK_DIR)/include/psyn/psyn_cpp_bridge.h $(SDK_DIR)/tools/psyn.ld
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $< $(LDFLAGS) -o $@
+
 HAS_SAMPLE_SLOTS ?= 0
 SUPPORTS_IDLE_SLEEP ?= 1
 HAS_VOICE_TICK_IDLE ?= 1
@@ -66,10 +70,6 @@ $(BUILD_DIR)/CHIP.psyn: $(BUILD_DIR)/CHIP.elf $(SDK_DIR)/tools/psyn_builder.py
 		--supports-idle-sleep $(SUPPORTS_IDLE_SLEEP) \
 		--has-voice-tick-idle $(HAS_VOICE_TICK_IDLE) \
 		--has-randomize-patch $(HAS_RANDOMIZE_PATCH)
-
-$(BUILD_DIR)/OXIDE.elf: $(SDK_DIR)/engines/oxide.cpp $(SDK_DIR)/include/psyn/psyn_plugin.h $(SDK_DIR)/include/psyn/psyn_cpp_bridge.h $(SDK_DIR)/tools/psyn.ld
-	@mkdir -p $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) $< $(LDFLAGS) -o $@
 
 $(BUILD_DIR)/OXIDE.psyn: $(BUILD_DIR)/OXIDE.elf $(SDK_DIR)/tools/psyn_builder.py
 	$(PYTHON) $(SDK_DIR)/tools/psyn_builder.py \

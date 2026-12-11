@@ -126,10 +126,9 @@ clean:
 	rm -rf "$(OUT_DIR)" "$(ROOT_DIR)/editor-fx-sdk/build"
 
 # Host-side self-check for the bus route bit rules (no firmware, no deps)
-# Tests the pure bit rules in bus_route.h (which sources are valid for which parts).
-# Does NOT test the audio-thread routing logic in synth_PolySynth.cpp, gain ramping in
-# mtAudioEngine.cpp, or edge cases like routing changes during playback. Those require
-# hardware testing or integration tests with a mock PolySynth.
+# Tests the pure bit rules and gain-ramp endpoints in bus_route.h.
+# Does NOT test audio-thread routing or edge cases like routing changes during playback.
+# Those require hardware testing or integration tests with a mock PolySynth.
 route-test:
 	@mkdir -p "$(OUT_DIR)"
 	c++ -std=c++17 -Wall -Wextra -Werror -O2 -o "$(OUT_DIR)/bus_route_check" "$(CORE_DIR)/libs/Audio/bus_route_check.cpp"

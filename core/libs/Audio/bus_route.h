@@ -38,4 +38,9 @@ inline void addSource(Route& route, int partIdx, int inputSource, bool inputSide
     }
 }
 
+inline float gainStep(float previous, float target, int sampleCount)
+{
+    return (target - previous) / sampleCount;
+}
+
 } // namespace bus_route

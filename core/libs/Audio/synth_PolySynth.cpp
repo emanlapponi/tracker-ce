@@ -31,60 +31,46 @@ using BusSidechain = std::array<polysynth::sample_t, polysynth::kAudioBufferSize
 // Ramped variant: the gain moves linearly prev -> target over the block, matching the
 // per-sample ramp the panning amps apply to the (muted) direct channel. When prevGain == gain,
 // the ramp is flat (fixed gain).
-void addToBusInput(BusInput& input,
-                   const audio_block_t* left,
-                   const audio_block_t* right,
-                   float prevGainLeft,
-                   float gainLeft,
-                   float prevGainRight,
-                   float gainRight)
+void addBusSamples(BusInput& input, int sample, float left, float right)
 {
-    if (left == NULL)
-    {
-        return;
-    }
-
-    if (right == NULL)
-    {
-        right = left;
-    }
-
-    const float stepLeft = (gainLeft - prevGainLeft) / polysynth::kAudioBufferSize;
-    const float stepRight = (gainRight - prevGainRight) / polysynth::kAudioBufferSize;
-    for (int i = 0; i < polysynth::kAudioBufferSize; i++)
-    {
-        input[0][i] += left->data[i] * ((prevGainLeft + stepLeft * i) / INT16_MAX);
-        input[1][i] += right->data[i] * ((prevGainRight + stepRight * i) / INT16_MAX);
-    }
+    input[0][sample] += left;
+    input[1][sample] += right;
 }
 
-// Downmixed to mono: the sidechain only drives a detector, and SRAM_DTC headroom is tight.
-// Ramped like addToBusInput so a panned synth source matches a (post-pan) track source.
-void addToBusSidechain(BusSidechain& sidechain,
-                       const audio_block_t* left,
-                       const audio_block_t* right,
-                       float prevGainLeft,
-                       float gainLeft,
-                       float prevGainRight,
-                       float gainRight)
+void addBusSamples(BusSidechain& sidechain, int sample, float left, float right)
+{
+    sidechain[sample] += (left + right) * 0.5f;
+}
+
+template<typename Output>
+void addToBus(Output& output,
+              const audio_block_t* left,
+              const audio_block_t* right,
+              float prevGainLeft,
+              float gainLeft,
+              float prevGainRight,
+              float gainRight)
 {
     if (left == NULL)
     {
         return;
     }
-
     if (right == NULL)
     {
         right = left;
     }
 
-    const float stepLeft = (gainLeft - prevGainLeft) / polysynth::kAudioBufferSize;
-    const float stepRight = (gainRight - prevGainRight) / polysynth::kAudioBufferSize;
+    const float stepLeft = bus_route::gainStep(prevGainLeft,
+                                               gainLeft,
+                                               polysynth::kAudioBufferSize);
+    const float stepRight = bus_route::gainStep(prevGainRight,
+                                                gainRight,
+                                                polysynth::kAudioBufferSize);
     for (int i = 0; i < polysynth::kAudioBufferSize; i++)
     {
         const float l = left->data[i] * ((prevGainLeft + stepLeft * i) / INT16_MAX);
         const float r = right->data[i] * ((prevGainRight + stepRight * i) / INT16_MAX);
-        sidechain[i] += (l + r) * 0.5f;
+        addBusSamples(output, i, l, r);
     }
 }
 }
@@ -249,7 +235,7 @@ AUDIO_CORE_RAM void PolySynth::renderParts(audio_block_t* const* trackBlocks)
                 const uint16_t sourceBit = 1u << track;
                 if (inputSources & sourceBit)
                 {
-                    addToBusInput(tempBufBus[partIdx],
+                    addToBus(tempBufBus[partIdx],
                                   trackBlocks[2 * track],
                                   trackBlocks[2 * track + 1],
                                   1.0f,
@@ -259,7 +245,7 @@ AUDIO_CORE_RAM void PolySynth::renderParts(audio_block_t* const* trackBlocks)
                 }
                 if (sidechainSources & sourceBit)
                 {
-                    addToBusSidechain(tempBufSidechain[partIdx],
+                    addToBus(tempBufSidechain[partIdx],
                                       trackBlocks[2 * track],
                                       trackBlocks[2 * track + 1],
                                       1.0f,
@@ -415,7 +401,7 @@ AUDIO_CORE_RAM void PolySynth::renderParts(audio_block_t* const* trackBlocks)
             // Tracks are tapped after their pan, so synth sources get their pan too
             if (routes[busIdx].sources[kBusInput] & sourceBit)
             {
-                addToBusInput(tempBufBus[busIdx],
+                addToBus(tempBufBus[busIdx],
                               blockPostFaderLeft,
                               postFaderRight,
                               panPrevL,
@@ -425,7 +411,7 @@ AUDIO_CORE_RAM void PolySynth::renderParts(audio_block_t* const* trackBlocks)
             }
             if (routes[busIdx].sources[kBusSidechain] & sourceBit)
             {
-                addToBusSidechain(tempBufSidechain[busIdx],
+                addToBus(tempBufSidechain[busIdx],
                                   blockPostFaderLeft,
                                   postFaderRight,
                                   panPrevL,
@@ -457,7 +443,7 @@ PolySynth::BusRoute PolySynth::getBusRoute(int partIdx) const
     const auto& part = trackerSynth->parts[partIdx];
     // A part that is not rendered cannot take its sources, or they would go silent
     if (part.loading.load(std::memory_order_acquire) || part.patch == nullptr ||
-        part.instrument->getVoiceCount() == 0)
+        part.instrument->getVoiceCount() == 0 || !part.patch->getMetadata().hasInputSources)
     {
         return route;
     }
@@ -482,6 +468,11 @@ PolySynth::BusRoute PolySynth::getBusRoute(int partIdx) const
 
 uint16_t PolySynth::computeRoutedSources() const
 {
+    if (!canRenderParts())
+    {
+        return 0;
+    }
+
     uint16_t sources = 0;
     for (int partIdx = 0; partIdx < kSynthParts; partIdx++)
     {

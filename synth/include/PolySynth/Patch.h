@@ -229,6 +229,7 @@ class Patch : private boost::noncopyable
         };
 
         std::vector<Param> params = {};
+        bool hasInputSources = false;
         std::vector<Macro> macros = { kMacroCount, Macro{} };
         std::vector<SampleSlot> sampleSlots = {};
         int instrumentTypeId = -1;
