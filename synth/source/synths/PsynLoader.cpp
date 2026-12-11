@@ -608,8 +608,14 @@ void hostMetaSetParam(void* metaBuilder, int paramId, const PsynParamDesc* desc)
     p.midiCC = (desc->midi_cc != 0xFFu) ? tiny::optional<uint8_t, 0xff>(desc->midi_cc)
                                         : std::nullopt;
     p.invalidatesOtherMetadata = (desc->invalidates_metadata != 0);
+    const int pluginIdx = ctx->pluginIdx;
+    const bool isAudioInputPlugin =
+      pluginIdx >= 0 && pluginIdx < static_cast<int>(s_pluginCount) &&
+      (s_plugins[pluginIdx].header.flags & PSYN_FLAG_AUDIO_INPUT) != 0;
+    p.inputSource = isAudioInputPlugin ? static_cast<int>(desc->input_source) - 1 : -1;
+    p.inputSidechain = isAudioInputPlugin && (desc->input_sidechain != 0);
+    ctx->metadata->hasInputSources |= p.inputSource >= 0;
 
-    int pluginIdx = ctx->pluginIdx;
     p.valueFormatter = [pluginIdx, paramId](const Patch& patch,
                                             Patch::paramvalue_t value) -> std::string
     {
@@ -1484,7 +1490,7 @@ class PsynVoiceWrapper : public InstrumentVoice
     }
 
     void renderVoiceAudio(const InstrumentVoiceContext& ctx,
-                          std::optional<AudioBufferStereoRef> /*inputBuffer*/,
+                          std::optional<AudioBufferStereoRef> inputBuffer,
                           AudioBufferStereoRef outputBuffer)
     {
         const PsynPluginApi* api = getActiveApi();
@@ -1500,12 +1506,16 @@ class PsynVoiceWrapper : public InstrumentVoice
             .tempo = ctx.tempo,
             .pitchbend_range_semitones = ctx.pitchbendRangeSemitones,
         };
+        if (renderAudioInput(api, pctx, ctx, inputBuffer, outputBuffer, nullptr, 0))
+        {
+            return;
+        }
         api->voice_render_audio(
           pluginVoice_, &pctx, outputBuffer[0].data(), outputBuffer[1].data(), nullptr, 0);
     }
 
     void renderVoiceAudio(const InstrumentVoiceContext& ctx,
-                          std::optional<AudioBufferStereoRef> /*inputBuffer*/,
+                          std::optional<AudioBufferStereoRef> inputBuffer,
                           AudioBufferStereoRef outputBuffer,
                           std::span<AudioBufferRef> auxOutBuffer)
     {
@@ -1530,6 +1540,16 @@ class PsynVoiceWrapper : public InstrumentVoice
             auxOutBuffer.size() > 0 ? auxOutBuffer[0].data() : nullptr,
             auxOutBuffer.size() > 1 ? auxOutBuffer[1].data() : nullptr,
         };
+        if (renderAudioInput(api,
+                             pctx,
+                             ctx,
+                             inputBuffer,
+                             outputBuffer,
+                             auxPtrs,
+                             static_cast<int>(std::min<size_t>(auxOutBuffer.size(), 2))))
+        {
+            return;
+        }
         api->voice_render_audio(pluginVoice_,
                                 &pctx,
                                 outputBuffer[0].data(),
@@ -1686,6 +1706,40 @@ class PsynVoiceWrapper : public InstrumentVoice
     }
 
   private:
+    bool renderAudioInput(const PsynPluginApi* api,
+                          const PsynVoiceContext& pctx,
+                          const InstrumentVoiceContext& ctx,
+                          std::optional<AudioBufferStereoRef> inputBuffer,
+                          AudioBufferStereoRef outputBuffer,
+                          float* const* auxBuffers,
+                          int auxCount)
+    {
+        if ((pluginRecord()->header.flags & PSYN_FLAG_AUDIO_INPUT) == 0 ||
+            api->voice_render_audio_in == nullptr)
+        {
+            return false;
+        }
+
+        PsynAudioInput in{};
+        if (inputBuffer)
+        {
+            in.left = (*inputBuffer)[0].data();
+            in.right = (*inputBuffer)[1].data();
+        }
+        if (ctx.sidechainBuffer)
+        {
+            in.sidechain = ctx.sidechainBuffer->data();
+        }
+        api->voice_render_audio_in(pluginVoice_,
+                                   &pctx,
+                                   &in,
+                                   outputBuffer[0].data(),
+                                   outputBuffer[1].data(),
+                                   auxBuffers,
+                                   auxCount);
+        return true;
+    }
+
     PluginRecord* pluginRecord() const
     {
         return (pluginIdx_ >= 0 && pluginIdx_ < static_cast<int>(s_pluginCount))
@@ -1750,6 +1804,7 @@ class SilentFallbackVoice : public InstrumentVoice
         metadata.maxVoices = 8;
         metadata.supportsIdleSleep = true;
         metadata.params.clear();
+        metadata.hasInputSources = false;
         metadata.params.push_back(Patch::Metadata::Param{
             .displayName = "Gain",
             .defaultValue = 0.0f,
@@ -1789,6 +1844,7 @@ std::unique_ptr<InstrumentType> createPsynInstrumentType(int pluginIdx)
             metadata.supportsIdleSleep = p.supportsIdleSleep;
             metadata.voiceSleepParamId = -1;
             metadata.params.clear();
+            metadata.hasInputSources = false;
             metadata.sampleSlots.clear();
             metadata.layout33.sections.clear();
             metadata.layout23.sections.clear();

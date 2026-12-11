@@ -11,12 +11,90 @@
 #include "config.h"
 #include "synth_part_clip.h"
 #include <span>
+#include "cr_section_macros.h"
 //#include "Audio.h"
 //#include "dspinst.h'
 //#include "util_math.h"
 //#include <cr_section_macros.h>
 
+using bus_route::kBusInput;
+using bus_route::kBusSidechain;
+
+namespace
+{
+constexpr int kSynthSourceBase = bus_route::kSynthSourceBase;
+static_assert(kSynthSourceBase == polysynth::Patch::Metadata::Param::kInputSourceSynthBase);
+static_assert(kSynthSourceBase == PolySynth::kTrackInputs);
+using BusInput = std::array<std::array<polysynth::sample_t, polysynth::kAudioBufferSize>, 2>;
+using BusSidechain = std::array<polysynth::sample_t, polysynth::kAudioBufferSize>;
+
+// Ramped variant: the gain moves linearly prev -> target over the block, matching the
+// per-sample ramp the panning amps apply to the (muted) direct channel. When prevGain == gain,
+// the ramp is flat (fixed gain).
+void addBusSamples(BusInput& input, int sample, float left, float right)
+{
+    input[0][sample] += left;
+    input[1][sample] += right;
+}
+
+void addBusSamples(BusSidechain& sidechain, int sample, float left, float right)
+{
+    sidechain[sample] += (left + right) * 0.5f;
+}
+
+template<typename Output>
+void addToBus(Output& output,
+              const audio_block_t* left,
+              const audio_block_t* right,
+              float prevGainLeft,
+              float gainLeft,
+              float prevGainRight,
+              float gainRight)
+{
+    if (left == NULL)
+    {
+        return;
+    }
+    if (right == NULL)
+    {
+        right = left;
+    }
+
+    const float stepLeft = bus_route::gainStep(prevGainLeft,
+                                               gainLeft,
+                                               polysynth::kAudioBufferSize);
+    const float stepRight = bus_route::gainStep(prevGainRight,
+                                                gainRight,
+                                                polysynth::kAudioBufferSize);
+    for (int i = 0; i < polysynth::kAudioBufferSize; i++)
+    {
+        const float l = left->data[i] * ((prevGainLeft + stepLeft * i) / INT16_MAX);
+        const float r = right->data[i] * ((prevGainRight + stepRight * i) / INT16_MAX);
+        addBusSamples(output, i, l, r);
+    }
+}
+}
+
 AUDIO_CORE_RAM void PolySynth::update(void)
+{
+    audio_block_t* trackBlocks[2 * kTrackInputs];
+    for (int idx = 0; idx < 2 * kTrackInputs; idx++)
+    {
+        trackBlocks[idx] = receiveReadOnly(idx);
+    }
+
+    renderParts(trackBlocks);
+
+    for (audio_block_t* block : trackBlocks)
+    {
+        if (block != NULL)
+        {
+            release(block);
+        }
+    }
+}
+
+AUDIO_CORE_RAM void PolySynth::renderParts(audio_block_t* const* trackBlocks)
 {
     if (isBlocked)
     {
@@ -48,6 +126,23 @@ AUDIO_CORE_RAM void PolySynth::update(void)
     static std::array<polysynth::sample_t, polysynth::kAudioBufferSize> tempBufPostfaderRight;
 
     static std::array<std::array<polysynth::sample_t, polysynth::kAudioBufferSize>, 2> tempBufSend;
+
+    // Per-block scratch, fully zeroed before use, so NOINIT is safe. Placed in EXTERNAL_RAM
+    // (SDRAM) instead of SRAM_DTC, which is ~96% used (see docs/memory_map.md).
+    __NOINIT(EXTERNAL_RAM) static std::array<BusInput, kSynthParts> tempBufBus;
+    __NOINIT(EXTERNAL_RAM) static std::array<BusSidechain, kSynthParts> tempBufSidechain;
+
+    std::array<BusRoute, kSynthParts> routes;
+    for (int partIdx = 0; partIdx < kSynthParts; partIdx++)
+    {
+        routes[partIdx] = getBusRoute(partIdx);
+        if (routes[partIdx].isBus)
+        {
+            tempBufBus[partIdx][0].fill(0.0f);
+            tempBufBus[partIdx][1].fill(0.0f);
+            tempBufSidechain[partIdx].fill(0.0f);
+        }
+    }
 
     for (int partIdx = 0; partIdx < kSynthParts; partIdx++)
     {
@@ -129,10 +224,50 @@ AUDIO_CORE_RAM void PolySynth::update(void)
         std::array<polysynth::AudioBufferRef, 2> tempSendsBufArray = { tempBufSend[0],
                                                                        tempBufSend[1] };
 
+        std::optional<polysynth::AudioBufferStereoRef> busInput;
+        std::optional<polysynth::AudioBufferRef> busSidechain;
+        if (routes[partIdx].isBus)
+        {
+            const uint16_t inputSources = routes[partIdx].sources[kBusInput];
+            const uint16_t sidechainSources = routes[partIdx].sources[kBusSidechain];
+            for (int track = 0; track < kTrackInputs; track++)
+            {
+                const uint16_t sourceBit = 1u << track;
+                if (inputSources & sourceBit)
+                {
+                    addToBus(tempBufBus[partIdx],
+                                  trackBlocks[2 * track],
+                                  trackBlocks[2 * track + 1],
+                                  1.0f,
+                                  1.0f,
+                                  1.0f,
+                                  1.0f);
+                }
+                if (sidechainSources & sourceBit)
+                {
+                    addToBus(tempBufSidechain[partIdx],
+                                      trackBlocks[2 * track],
+                                      trackBlocks[2 * track + 1],
+                                      1.0f,
+                                      1.0f,
+                                      1.0f,
+                                      1.0f);
+                }
+            }
+
+            busInput = { tempBufBus[partIdx][0], tempBufBus[partIdx][1] };
+            if (sidechainSources != 0)
+            {
+                busSidechain = tempBufSidechain[partIdx];
+            }
+        }
+
         trackerSynth->synth->renderAudioBuffer(
           { tempBufSendsCommonLeft, tempBufSendsCommonRight },
           std::span<polysynth::AudioBufferRef>(tempSendsBufArray),
-          partIdx);
+          partIdx,
+          busInput,
+          busSidechain);
 
         bool budgetExceeded =
           (timer != nullptr && (timer->clockCycles() - startCycles) > maxCycles);
@@ -253,6 +388,40 @@ AUDIO_CORE_RAM void PolySynth::update(void)
             }
         }
 
+        const uint16_t sourceBit = 1u << (kSynthSourceBase + partIdx);
+        // Ramp from the panning amp's previous gain to its current target, matching the
+        // per-sample ramp the direct path applies internally.
+        const float panPrevL = (*panningAmplifiers)[partIdx][0].previousGain();
+        const float panPrevR = (*panningAmplifiers)[partIdx][1].previousGain();
+        const float panTargetL = (*panningAmplifiers)[partIdx][0].gain();
+        const float panTargetR = (*panningAmplifiers)[partIdx][1].gain();
+        const audio_block_t* postFaderRight = isStereo ? blockPostFaderRight : blockPostFaderLeft;
+        for (int busIdx = partIdx + 1; busIdx < kSynthParts; busIdx++)
+        {
+            // Tracks are tapped after their pan, so synth sources get their pan too
+            if (routes[busIdx].sources[kBusInput] & sourceBit)
+            {
+                addToBus(tempBufBus[busIdx],
+                              blockPostFaderLeft,
+                              postFaderRight,
+                              panPrevL,
+                              panTargetL,
+                              panPrevR,
+                              panTargetR);
+            }
+            if (routes[busIdx].sources[kBusSidechain] & sourceBit)
+            {
+                addToBus(tempBufSidechain[busIdx],
+                                  blockPostFaderLeft,
+                                  postFaderRight,
+                                  panPrevL,
+                                  panTargetL,
+                                  panPrevR,
+                                  panTargetR);
+            }
+        }
+
+        // Always sent: stems and USB still need it. The engine mutes the direct mix of routed parts.
         transmit(blockPostFaderLeft, partIdx);
         transmit(isStereo ? blockPostFaderRight : blockPostFaderLeft,
                  kRightChannelOffset + partIdx);
@@ -268,9 +437,54 @@ AUDIO_CORE_RAM void PolySynth::update(void)
     }
 }
 
-void PolySynth::init(Synth* trackerSynth)
+PolySynth::BusRoute PolySynth::getBusRoute(int partIdx) const
+{
+    BusRoute route;
+    const auto& part = trackerSynth->parts[partIdx];
+    // A part that is not rendered cannot take its sources, or they would go silent
+    if (part.loading.load(std::memory_order_acquire) || part.patch == nullptr ||
+        part.instrument->getVoiceCount() == 0 || !part.patch->getMetadata().hasInputSources)
+    {
+        return route;
+    }
+
+    const auto& params = part.patch->getMetadata().params;
+    for (int paramId = 0; paramId < static_cast<int>(params.size()); paramId++)
+    {
+        const int source = params[paramId].inputSource;
+        if (source < 0)
+        {
+            continue;
+        }
+
+        bus_route::addSource(route,
+                             partIdx,
+                             source,
+                             params[paramId].inputSidechain,
+                             part.patch->getParamFinalValue(paramId).value_or(0.0f) > 0.5f);
+    }
+    return route;
+}
+
+uint16_t PolySynth::computeRoutedSources() const
+{
+    if (!canRenderParts())
+    {
+        return 0;
+    }
+
+    uint16_t sources = 0;
+    for (int partIdx = 0; partIdx < kSynthParts; partIdx++)
+    {
+        sources |= getBusRoute(partIdx).sources[kBusInput];
+    }
+    return sources;
+}
+
+void PolySynth::init(Synth* trackerSynth, const PanningAmplifiers* panningAmplifiers)
 {
     PolySynth::trackerSynth = trackerSynth;
+    PolySynth::panningAmplifiers = panningAmplifiers;
     isBlocked = false;
 }
 

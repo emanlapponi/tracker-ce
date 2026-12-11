@@ -10,7 +10,7 @@ All `.psyn` binaries target **ARMv7E-M (`Cortex-M7`), Thumb-2, VFPv5 hard-float*
 
 ```text
 synth-plugin-sdk/
-├── Makefile                    # Builds reference CHIP.psyn & OXIDE.psyn using arm-none-eabi-g++
+├── Makefile                    # Builds CHIP, OXIDE and SIDECHAIN .psyn
 ├── include/psyn/
 │   ├── psyn_plugin.h           # Pure C plugin ABI (PsynHeader, PsynHostApi, PsynPluginApi)
 │   └── psyn_cpp_bridge.h       # C++20 bridge (PSYN_REGISTER_CPP_VOICE) for PolySynth/sdk/
@@ -18,8 +18,10 @@ synth-plugin-sdk/
 │   ├── psyn_builder.py         # Relocatable ELF -> .psyn binary packager
 │   └── psyn.ld                 # Linker script linked at 0x00000000 with --emit-relocs
 ├── engines/
+│   ├── bus_common.h            # Shared base for bus insert engines (mixer params, Mixer/FX sections)
 │   ├── chip.cpp                # Reference C++20 engine (CHIP / ChiptuneSynthVoice)
-│   └── oxide.cpp               # Reference sample-slot C++20 engine (OXIDE / OxideSynthVoice)
+│   ├── oxide.cpp               # Reference sample-slot C++20 engine (OXIDE / OxideSynthVoice)
+│   └── sidechain.cpp           # Bus sidechain ducking (SIDECHAIN, envelope follower)
 └── examples/
     └── simple_sine.c           # Reference pure C engine (PSYN_PLUGIN_ENTRY example)
 ```
@@ -46,19 +48,7 @@ From `synth-plugin-sdk/` (or from the repository root via `make -C synth-plugin-
 make -C synth-plugin-sdk
 ```
 
-Output `.psyn` binaries are written to `build/` (`synth-plugin-sdk/build/CHIP.psyn` and `synth-plugin-sdk/build/OXIDE.psyn`).
-
-### Reference Sample-Slot Engine: `OXIDE` (`OXIDE.psyn`)
-[`engines/oxide.cpp`](engines/oxide.cpp) is a stereo C++20 `CustomSynthVoice` reference engine packaged with `--has-sample-slots 1`, demonstrating:
-* 1 `SampleSlot` (`Tape Sample`) with safe bounds checking and an internal dark-pad fallback when no `.wav` is loaded
-* 4-point cubic Hermite fractional sample interpolation driven by dual-rate tape **Wow & Flutter** and **Always / Overlap / Legato Glide**
-* Pre-filter **Sub / Ring** (`-1 oct` sub-square or sample × sub ring modulation) and **Pre-Noise** injection into a nonlinear **Tape Bias (Slew-Rate Limiter)** and asymmetric **Preamp Gain** soft-clipper
-* Zero-delay feedback Sallen-Key ("MS-20 / Polivoks") LP/BP morphing resonant filter with back-to-back diode feedback clipping, **Key Track**, and **Rail Sag**
-* Independent inverse-envelope **Tape Dust** and **Bit / SR Crush** stages plus full **Amp ADSR** and **Filter ADSR** envelopes across 6 Tracker pages
-
-**SD Card Installation for `OXIDE.psyn`:**
-* Copy `synth-plugin-sdk/build/OXIDE.psyn` to `/Synths/OXIDE.psyn` (or `/System/Synths/OXIDE.psyn` on Tracker CE).
-* Place your `.wav` samples in `/System/Synths/Samples/OXIDE/` on Tracker CE (auto-created on boot because `PSYN_FLAG_HAS_SAMPLE_SLOTS` is set) or `/Samples/OXIDE/` on Polyend Synth, then load them via the **Tape Sample** slot.
+Output `.psyn` binaries are written to `build/` (for example `synth-plugin-sdk/build/CHIP.psyn`).
 
 ### Packaging with `tools/psyn_builder.py`
 [`tools/psyn_builder.py`](tools/psyn_builder.py) converts an ARM Cortex-M7 ELF (`-Wl,--emit-relocs -T tools/psyn.ld`) into a `.psyn` image with a 128-byte `PsynHeader`:
@@ -87,6 +77,7 @@ python3 tools/psyn_builder.py \
 * Pass `--supports-idle-sleep 1` (`PSYN_FLAG_SUPPORTS_IDLE_SLEEP = 0x0002`) when your voice accurately reports `isActive() == false` once silent; this enables zero-CPU idle sleep and adds the per-patch `Voice Sleep` (`On` / `Off`, default `On`) switch to the `Voice` layout.
 * Pass `--has-voice-tick-idle 1` (`PSYN_FLAG_HAS_VOICE_TICK_IDLE = 0x0004`) if your voice also implements `InstrumentVoice::tickIdle()` / `voice_tick_idle()` to advance free-running oscillator/LFO/modulation state lightly while `Voice Sleep` is `Off` and `!isActive()`.
 * Pass `--has-randomize-patch 1` (`PSYN_FLAG_HAS_RANDOMIZE_PATCH = 0x0008`) if your engine implements `VoiceClass::randomizePatch(Patch&, uint32_t)` / `randomize_patch(void* host_patch, uint32_t seed)` to support one-click patch randomization.
+* Pass `--audio-input 1` (`PSYN_FLAG_AUDIO_INPUT = 0x0010`) for a bus insert engine that consumes host audio via `voice_render_audio_in` / the `inputBuffer` argument of `renderVoiceAudio`. Build on [`engines/bus_common.h`](engines/bus_common.h) and set `maxVoices = 1`; do **not** combine with `--supports-idle-sleep` (a sleeping bus could not wake on incoming audio). See [`docs/custom_synth_sdk.md`](../docs/custom_synth_sdk.md) "Audio Input & Routing".
 
 ---
 

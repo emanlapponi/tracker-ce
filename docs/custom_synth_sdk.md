@@ -16,7 +16,7 @@ The **Polyend Community Edition Synth Plugin SDK** ([`synth-plugin-sdk/`](../syn
 8. [Patch Metadata, Curves, Macros & UI Layout Reference](#8-patch-metadata-curves-macros--ui-layout-reference)
 9. [DSP Utilities & Value Formatters](#9-dsp-utilities--value-formatters)
 10. [Real-Time Audio, CPU & Memory Guidelines](#10-real-time-audio-cpu--memory-guidelines)
-11. [Reference Implementations (`chip.cpp`, `oxide.cpp` & `simple_sine.c`)](#11-reference-implementations-chipcpp-oxidecpp--simple_sinec)
+11. [Reference Implementations (`chip.cpp` & `simple_sine.c`)](#11-reference-implementations-chipcpp--simple_sinec)
 
 ---
 
@@ -50,7 +50,7 @@ All synthesizer engines in `tracker-ce` (built-in factory engines `ACD`, `FAT`, 
 ```
 
 ### Key Architectural Facts
-* **Zero Firmware Changes Needed:** Drop any compiled `MYENGINE.psyn` onto the SD card under `/System/Synths/`. `PsynLoader` ([`synth/source/synths/PsynLoader.h`](../synth/source/synths/PsynLoader.h), [`PsynLoader.cpp`](../synth/source/synths/PsynLoader.cpp)) discovers `.psyn` headers automatically at boot, [`Synth`](../core/synth/Synth.cpp) sorts all available engines alphabetically by name in the model selector (`SynthEditor`), and project loading restores each part's engine by its deterministic `rawTypeId` from the workspace `.patch` so adding, removing, or reordering `.psyn` files never breaks saved projects.
+* **Zero Firmware Changes Needed:** Drop any compiled `MYENGINE.psyn` onto the SD card under `/System/Synths/`. `PsynLoader` ([`synth/source/synths/PsynLoader.h`](../synth/source/synths/PsynLoader.h), [`PsynLoader.cpp`](../synth/source/synths/PsynLoader.cpp)) discovers `.psyn` headers automatically at boot and [`SynthEditor`](../core/interface/instrumentEditor/SynthEditor.cpp) populates the model selector dynamically from `synth->getSynthTypes()`.
 * **Dedicated Synth SDRAM Pool (`PSYN_RAM_POOL_SIZE`):** Defined in [`core/source/mtStructs.h`](../core/source/mtStructs.h) — see [`docs/memory_map.md`](memory_map.md#4-synthesizer-sdram-pool-psyn_ram_pool_size--imx) for exact pool, arena, boot-preload, and shared `SamplePool` capacities:
   * **`.psyn` Executable & Heap Arena (`PsynLoader::kArenaSize`):** Holds relocated plugin code, `.rodata`, `.data`, `.bss`, `.init_array` constructors, per-engine `slot_alloc` allocations, and `load_wav_file` buffers. Boot preloading caches engines up to `kMaxPreloadBytes`; remaining `.psyn` plugins load lazily when selected, with **LRU eviction** of inactive engines when headroom is needed.
   * **Synth `SamplePool` (`initSamplePool(...)`):** Shared reference-counted SDRAM pool for engine `SampleSlot` assets (custom sample-based `.psyn` engines) with content deduplication across instruments and patches.
@@ -80,7 +80,7 @@ Recommended for full-featured engines sharing code cleanly with Polyend's `Patch
 ### Mode B: Pure C (`psyn_plugin.h`)
 | Header | Purpose |
 | :--- | :--- |
-| [`synth-plugin-sdk/include/psyn/psyn_plugin.h`](../synth-plugin-sdk/include/psyn/psyn_plugin.h) | Self-contained 128-byte `PsynHeader` (`PSYN_MAGIC = 0x4E595350`, `PSYN_API_VERSION = 1`, `PSYN_FLAG_HAS_SAMPLE_SLOTS = 0x0001`, `PSYN_FLAG_SUPPORTS_IDLE_SLEEP = 0x0002`, `PSYN_FLAG_HAS_VOICE_TICK_IDLE = 0x0004`, `PSYN_FLAG_HAS_RANDOMIZE_PATCH = 0x0008`), `PsynHostApi` callbacks, `PsynPluginApi` vtable (plus optional `voice_tick_idle` and `randomize_patch` extensions), and `psyn_plugin_entry(const PsynHostApi* host)`. |
+| [`synth-plugin-sdk/include/psyn/psyn_plugin.h`](../synth-plugin-sdk/include/psyn/psyn_plugin.h) | Self-contained 128-byte `PsynHeader` (`PSYN_MAGIC = 0x4E595350`, `PSYN_API_VERSION = 1`, `PSYN_FLAG_HAS_SAMPLE_SLOTS = 0x0001`, `PSYN_FLAG_SUPPORTS_IDLE_SLEEP = 0x0002`, `PSYN_FLAG_HAS_VOICE_TICK_IDLE = 0x0004`, `PSYN_FLAG_HAS_RANDOMIZE_PATCH = 0x0008`, `PSYN_FLAG_AUDIO_INPUT = 0x0010`), `PsynHostApi` callbacks, `PsynPluginApi` vtable (plus optional `voice_tick_idle`, `randomize_patch`, and `voice_render_audio_in` extensions), and `psyn_plugin_entry(const PsynHostApi* host)`. |
 
 ---
 
@@ -97,6 +97,17 @@ The Tracker audio engine supports **3 active synth slots** (`SYN 1`, `SYN 2`, `S
    - Mono voices render into `outputBuffer[0]`.
    - Voices may optionally write stereo post-processing (`renderPostProcessAudio`) or scope waveform previews (`renderGraph` / `voice_render_graph`).
    - When per-patch `Voice Sleep` is `On` (default for supporting engines), once all voices return `isActive() == false` (and any post-processing tail settles), `PolySynth` marks the part idle and skips rendering/mixing until the next note-on. When `Voice Sleep` is `Off`, engines providing `tickIdle(const InstrumentVoiceContext&)` advance free-running oscillator/modulation state on idle voices while omitting silent output block allocation, whereas engines without `tickIdle()` continue full legacy rendering.
+
+### Audio Input & Routing (Bus Insert Effect Engines like `SIDECHAIN`)
+
+Engines packaged with `--audio-input 1` (`PSYN_FLAG_AUDIO_INPUT = 0x0010`) receive host audio and can act as insert effects. [`synth-plugin-sdk/engines/sidechain.cpp`](../synth-plugin-sdk/engines/sidechain.cpp) is the reference implementation, built on [`bus_common.h`](../synth-plugin-sdk/engines/bus_common.h), which provides the source params, `Mixer` section and voice boilerplate.
+
+- **Source params**: Set `Patch::Metadata::Param::inputSource` (`input_source` in `PsynParamDesc`) on an on/off param. While its value is above `0.5`, the host sums that source into the engine input and removes it from its normal mix. Source ids are `n` for sample track `n` (`0`-`7`, tapped after the track volume, panning and filter, so those controls also scale the engine input) and `Param::kInputSourceSynthBase + n` for synth part `n`.
+- **Render order**: A part only receives synth parts before it (`SYN 1` can feed `SYN 2` or `SYN 3`, never the reverse). Params naming unavailable sources are ignored.
+- **Input buffer**: Delivered as the `inputBuffer` argument of `renderVoiceAudio` (C++) or `PsynAudioInput` of `voice_render_audio_in` (Pure C, appended to `PsynPluginApi`). Left/right each contain 128 zero-filled samples when no source is routed; the sidechain pointer is `NULL` when no sidechain source is routed.
+- **Sidechain**: Set `Param::inputSidechain` (`input_sidechain` in `PsynParamDesc`) on a source param to sum it, downmixed to mono, into `InstrumentVoiceContext::sidechainBuffer` (`sidechain` in `PsynAudioInput`) instead. Sidechain sources stay in the normal mix, which allows ducking a bus from a track like a kick. The buffer is empty when no sidechain source is routed.
+- **Voices**: Set `metadata.maxVoices = 1` (and `--max-voices 1`), otherwise the input is processed once per voice.
+- **Sends**: A routed source keeps its own delay/reverb sends: the host only mutes the direct dry mix of the routed sample tracks and synth parts, never their send paths. Routed tracks still appear in their own stems. The bus engine itself is an ordinary stereo synth part, so its output is duplicated to both send effects like any other `.psyn`. If the engine needs per-effect sends, declare `renders_aux_sends` and write the aux buffers (`aux[0]` = delay send, `aux[1]` = reverb send, mono 128-sample) in `renderVoiceAudio` — the Pure C equivalent is the `aux_buffers`/`aux_count` arguments of `voice_render_audio_in`, mirroring `voice_render_audio`. The host uses the aux buffers instead of duplicating the main output.
 
 ---
 
@@ -395,7 +406,7 @@ The Tracker Patch Editor displays a **2x6 grid of tiles**: the **top 6 tiles** c
 3. **Budget Within the `.psyn` SDRAM Arena (`PsynLoader::kArenaSize`):**
    Keep `.text` + `.rodata` + `.data` + `.bss` + `slot_alloc` usage compact so multiple engines remain co-resident in [`PsynLoader::kArenaSize`](memory_map.md#4-synthesizer-sdram-pool-psyn_ram_pool_size--imx) without triggering frequent LRU evictions when switching synth parts (`SYN 1`–`SYN 3`). Keep `__fp16` parameter ranges within `[-65500, +65500]`.
 4. **Hardware Single-Precision FPU (`VFPv5`):**
-   Use single-precision `float` (`0.0f`, `std::sinf`, `std::powf`, `std::fabsf`), never `double`. Hoist per-block filter/envelope/frequency computations outside the `128`-sample audio loop, and band-limit sharp waveform discontinuities (e.g. PolyBLEP).
+   Use single-precision `float` (`0.0f`, `std::sin`/`std::pow`/`std::fabs` with float arguments — the float overloads; the `f`-suffixed names are not in `std::` in this toolchain), never `double`. Hoist per-block filter/envelope/frequency computations outside the `128`-sample audio loop, and band-limit sharp waveform discontinuities (e.g. PolyBLEP).
 5. **Idle Sleep, Per-Patch `Voice Sleep`, `tickIdle()`, & Post-Process Sleep:**
    - **ABI Compatibility & Opt-In Flags:** Legacy / unflagged ABI v1 `.psyn` plugins (without `PSYN_FLAG_SUPPORTS_IDLE_SLEEP = 0x0002`, and Pure C plugins with `voice_is_active == NULL`) stay continuously active so existing proprietary or free-running engines do not lose oscillator/LFO/modulation phase. Opt in by passing `--supports-idle-sleep 1` to `psyn_builder.py` (this also enables the per-patch `Voice Sleep` switch in the `Voice` layout, defaulting to `On`).
    - **Free-Running Phase Continuity (`tickIdle()`):** When `Voice Sleep` is `Off` and `!isActive()`, engines that implement `InstrumentVoice::tickIdle(const InstrumentVoiceContext&)` / `void (*voice_tick_idle)(void* voice, const PsynVoiceContext* ctx)` (`PSYN_FLAG_HAS_VOICE_TICK_IDLE = 0x0004`, `--has-voice-tick-idle 1`) advance free-running oscillators/LFOs/modulators lightly without full audio rendering or silent block allocation (`prepareSilentBlock()`), while engines without `tickIdle()` run full legacy rendering. When `Voice Sleep` is `On`, inactive voices sleep at zero CPU (`tickIdle()` is not called).
@@ -403,15 +414,12 @@ The Tracker Patch Editor displays a **2x6 grid of tiles**: the **top 6 tiles** c
 
 ---
 
-## 11. Reference Implementations (`chip.cpp`, `oxide.cpp` & `simple_sine.c`)
+## 11. Reference Implementations (`chip.cpp` & `simple_sine.c`)
 
-Study all three reference plugins included in `synth-plugin-sdk/`:
+Study both reference plugins included in `synth-plugin-sdk/`:
 
 * **C++20 Production Example (`CHIP`)**: [`synth-plugin-sdk/engines/chip.cpp`](../synth-plugin-sdk/engines/chip.cpp)
   * Uses `sdk::CustomSynthVoice<ChiptuneSynthVoice, ChipParamId>` and exports via `PSYN_REGISTER_CPP_VOICE(polysynth::ChiptuneSynthVoice)`.
   * Implements 8 synthesis models (`2A03 Pulse`, `SID Saw/Tri`, `Noise / LFSR`, `FM Bell`, `Super Square`, `Zap / Laser`, `Arp Chord`, `Chip Drum`), dynamic voice count switching (`Mono` / `Legato` / `Poly` via `invalidatesOtherMetadata = true`), 5 Patch Editor sections, and 6 default macros.
-* **C++20 Sample-Slot & Nonlinear DSP Example (`OXIDE`)**: [`synth-plugin-sdk/engines/oxide.cpp`](../synth-plugin-sdk/engines/oxide.cpp)
-  * Packaged with `--has-sample-slots 1` (`synth-plugin-sdk/build/OXIDE.psyn`, installable to `/Synths/OXIDE.psyn` or `/System/Synths/OXIDE.psyn` with user `.wav` samples placed in `/System/Synths/Samples/OXIDE/`).
-  * Demonstrates `metadata.sampleSlots` (`Tape Sample`) with safe bounds checking and an internal dark-pad fallback when unloaded, division-free 4-point Hermite fractional sample interpolation with dual-rate tape Wow & Flutter and Glide, pre-filter `Sub / Ring` and `Pre-Noise`, nonlinear Tape Bias slew-rate limiting + asymmetric preamp saturation, a ZDF Sallen-Key LP/BP morphable filter with diode feedback clipping, `Key Track`, and `Rail Sag`, independent inverse-envelope `Tape Dust` and `Bit / SR Crush` stages, and full Amp & Filter ADSR envelopes across 6 Tracker pages.
 * **Pure C ABI Example (`Simple Sine`)**: [`synth-plugin-sdk/examples/simple_sine.c`](../synth-plugin-sdk/examples/simple_sine.c)
   * Demonstrates raw `PsynPluginApi`, `PsynHostApi` callbacks, and `psyn_plugin_entry()` without C++ runtime dependencies.
